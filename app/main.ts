@@ -9,8 +9,15 @@ import { PERSIST_KEY, buildWorkspaceOptions, takeWatchlistDefault } from './conf
 import { sanitizingStorage, savedTheme } from './saved-state';
 import { isAllowedParent, parseParentMessage, readEmbedParams } from './embed';
 import { blockedNotice, pickSource, probeSources } from './source';
+import { unregisterSidePanel } from '../src/widget/contributions';
+import { TRADING_SIM_PANEL } from '../src/widget/trading-sim/sim-panel';
+import { allowsTradingSimulator } from './device';
 
 registerLocale(indonesian); // English is built in; the switch from the parent may ask for Indonesian
+
+// The trading simulator is for tablets and larger (see device.ts): on a phone its panel is left out before the
+// workspace is built. Bar replay stays, and trades saved on another device are kept in the document untouched.
+if (!allowsTradingSimulator(window.screen)) unregisterSidePanel(TRADING_SIM_PANEL);
 
 // A visit that names no theme (a bookmark, a typed address) follows the theme the chart was last used in, not the
 // operating system's, so it looks the same here as it did in the landing's iframe. An explicit ?theme= still wins.
