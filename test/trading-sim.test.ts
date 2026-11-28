@@ -615,3 +615,67 @@ describe('trade journal records', () => {
         expect(old.history).toHaveLength(1);
     });
 });
+
+describe('trades carry their method', () => {
+    const closeAtStop = (e: SimulationEngine): void => void e.onBar('BTC', '60', bar(2_000, 85, 101));
+
+    it('a placed trade keeps the method it was placed with', () => {
+        const e = new SimulationEngine();
+        const t = e.place(long({ methodId: 'm1' }))!;
+        expect(t.methodId).toBe('m1');
+        closeAtStop(e);
+        expect(e.history[0]!.methodId).toBe('m1');
+    });
+
+    it('a pending order keeps its method through the fill, whatever is active later', () => {
+        const e = new SimulationEngine();
+        e.placePending(long({ entry: 95, sl: 85, tp: 120, methodId: 'A' }), 100); // a buy limit below the price
+        e.onBar('BTC', '60', bar(2_000, 94, 99)); // reaches 95: fills
+        expect(e.openTrades[0]!.methodId).toBe('A');
+    });
+
+    it('an order that never fills keeps its method in the log', () => {
+        const e = new SimulationEngine();
+        const p = e.placePending(long({ entry: 95, sl: 85, tp: 120, methodId: 'A' }), 100)!;
+        e.cancelPending(p.id, 1_500);
+        expect(e.orderLog[0]!.methodId).toBe('A');
+    });
+
+    it('setMethod moves one record, and can clear it', () => {
+        const e = new SimulationEngine();
+        e.place(long({ methodId: 'A' }));
+        closeAtStop(e);
+        const id = e.history[0]!.id;
+        expect(e.setMethod(id, 'B')).toBe(true);
+        expect(e.history[0]!.methodId).toBe('B');
+        expect(e.setMethod(id, null)).toBe(true);
+        expect('methodId' in e.history[0]!).toBe(false);
+        expect(e.setMethod('nope', 'B')).toBe(false);
+    });
+
+    it('unassignMethod clears a deleted method everywhere and says how many', () => {
+        const e = new SimulationEngine();
+        e.place(long({ methodId: 'A' }));
+        e.place(long({ methodId: 'A' }));
+        e.place(long({ methodId: 'B' }));
+        closeAtStop(e);
+        const p = e.placePending(long({ entry: 95, sl: 85, tp: 120, methodId: 'A' }), 100)!;
+        e.cancelPending(p.id, 2_500);
+        expect(e.unassignMethod('A')).toBe(3);
+        expect(e.history.filter((t) => t.methodId === 'A')).toHaveLength(0);
+        expect(e.orderLog[0]!.methodId).toBeUndefined();
+        expect(e.history.filter((t) => t.methodId === 'B')).toHaveLength(1);
+        expect(e.unassignMethod('A')).toBe(0);
+    });
+
+    it('saved trades with a malformed method are skipped, valid ones kept', () => {
+        const e = new SimulationEngine();
+        e.place(long({ methodId: 'A' }));
+        closeAtStop(e);
+        const good = e.history[0]!;
+        const restored = new SimulationEngine();
+        restored.restoreHistory({ trades: [{ ...good, id: 'x1', methodId: 5 }, { ...good, id: 'x2' }, { ...good, id: 'x3', methodId: '' }] });
+        expect(restored.history.map((t) => t.id)).toEqual(['x2']);
+        expect(restored.history[0]!.methodId).toBe('A');
+    });
+});

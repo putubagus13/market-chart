@@ -1,6 +1,6 @@
 // The trading simulator's order book: market orders with a stop loss and a take profit,
 // closed by the bars a replay reveals. Pure data — no DOM, no chart.
-import { MAX_NOTE_LENGTH, isTags } from './trade-labels';
+import { MAX_NOTE_LENGTH, isMethodId, isTags } from './trade-labels';
 
 export type TradeSide = 'long' | 'short';
 /** How a trade ended: its take profit, its stop loss, or the user. */
@@ -33,6 +33,8 @@ export interface SimTrade {
     /** The user's setup labels and note. */
     tags?: string[];
     note?: string;
+    /** The trading method the order was placed under (see methods.ts); absent for none. */
+    methodId?: string;
     closeTime?: number;
     exit?: number;
     outcome?: TradeOutcome;
@@ -58,6 +60,7 @@ export interface SimOrderRecord {
     reason: OrderEndReason;
     tags?: string[];
     note?: string;
+    methodId?: string;
 }
 
 export interface BarLike {
@@ -79,6 +82,8 @@ export interface OpenOrder {
     trailPct?: number;
     tags?: string[];
     note?: string;
+    /** The trading method this order is placed under; the trade it becomes keeps it. */
+    methodId?: string;
 }
 
 /** The stop a trade was placed with (saved trades from before stops moved have only `sl`). */
@@ -406,6 +411,40 @@ export class SimulationEngine {
         return true;
     }
 
+    /** Put any trade or order the engine holds under another method, or under none (`null`). False for an unknown id. */
+    setMethod(id: string, methodId: string | null): boolean {
+        let found = false;
+        const apply = <T extends { id: string; methodId?: string }>(list: readonly T[]): T[] =>
+            list.map((x) => {
+                if (x.id !== id) return x;
+                found = true;
+                return withMethod(x, methodId);
+            });
+        this.open = apply(this.open);
+        this.pending = apply(this.pending);
+        this.closed = apply(this.closed);
+        this.log = apply(this.log);
+        if (found) this.emit();
+        return found;
+    }
+
+    /** Take `methodId` off everything that holds it (the method was deleted). Returns how many records changed. */
+    unassignMethod(methodId: string): number {
+        let changed = 0;
+        const apply = <T extends { methodId?: string }>(list: readonly T[]): T[] =>
+            list.map((x) => {
+                if (x.methodId !== methodId) return x;
+                changed += 1;
+                return withMethod(x, null);
+            });
+        this.open = apply(this.open);
+        this.pending = apply(this.pending);
+        this.closed = apply(this.closed);
+        this.log = apply(this.log);
+        if (changed) this.emit();
+        return changed;
+    }
+
     /**
      * Merge saved trades and order records into the history. An id the engine already holds is skipped,
      * never overwritten. Callers pass records that already passed `isClosedTrade` / `isOrderRecord`.
@@ -457,13 +496,19 @@ export class SimulationEngine {
     }
 }
 
+/** `x` under `methodId`, or without the key at all for none (saved records stay free of empty keys). */
+function withMethod<T extends { methodId?: string }>(x: T, methodId: string | null): T {
+    const { methodId: _old, ...rest } = x;
+    return (methodId ? { ...rest, methodId } : rest) as T;
+}
+
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const validNote = (x: unknown): boolean => x === undefined || (typeof x === 'string' && x.length <= MAX_NOTE_LENGTH);
 
 /** The order as the log keeps it once it ends without filling. */
 function recordOf(order: PendingOrder, outcome: OrderEnd, reason: OrderEndReason, endedAt: number): SimOrderRecord {
-    const { id, symbol, timeframe, side, entry, sl, tp, pip, trailPct, tags, note } = order;
-    return { id, symbol, timeframe, side, entry, sl, tp, pip, placedAt: order.openTime, endedAt, outcome, reason, ...(trailPct !== undefined ? { trailPct } : {}), ...(tags ? { tags } : {}), ...(note ? { note } : {}) };
+    const { id, symbol, timeframe, side, entry, sl, tp, pip, trailPct, tags, note, methodId } = order;
+    return { id, symbol, timeframe, side, entry, sl, tp, pip, placedAt: order.openTime, endedAt, outcome, reason, ...(trailPct !== undefined ? { trailPct } : {}), ...(tags ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
 }
 
 /** Whether `v` has the shape of a saved closed trade (untrusted input: files and storage). */
@@ -483,6 +528,7 @@ export function isClosedTrade(v: unknown): v is SimTrade {
         (t.trailPct === undefined || (finite(t.trailPct) && t.trailPct > 0)) &&
         (t.tags === undefined || isTags(t.tags)) &&
         validNote(t.note) &&
+        (t.methodId === undefined || isMethodId(t.methodId)) &&
         (t.outcome === 'tp' || t.outcome === 'sl' || t.outcome === 'manual')
     );
 }
@@ -501,6 +547,7 @@ export function isOrderRecord(v: unknown): v is SimOrderRecord {
         (r.outcome === 'cancelled' || r.outcome === 'unfilled') &&
         (r.reason === 'user' || r.reason === 'replay') &&
         (r.tags === undefined || isTags(r.tags)) &&
-        validNote(r.note)
+        validNote(r.note) &&
+        (r.methodId === undefined || isMethodId(r.methodId))
     );
 }

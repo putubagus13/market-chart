@@ -90,11 +90,11 @@ import { ARCHIVE_FORMAT, ARCHIVE_VERSION, DATASET_SCHEMA, MAX_IMAGE_CHARS, TRADE
 
 const trade = (over: Partial<SimTrade> = {}): SimTrade => ({
     id: 'a', symbol: 'BTC', timeframe: '60', side: 'long', entry: 100, sl: 95, tp: 120, openTime: 12, pip: 1, mfe: 20, mae: 5,
-    initialSl: 90, trailPct: 1, peak: 121, placedAt: 10, tags: ['x'], note: 'n', closeTime: 15, exit: 95, outcome: 'sl', ...over,
+    initialSl: 90, trailPct: 1, peak: 121, placedAt: 10, tags: ['x'], note: 'n', methodId: 'm1', closeTime: 15, exit: 95, outcome: 'sl', ...over,
 });
 const order = (over: Partial<SimOrderRecord> = {}): SimOrderRecord => ({
     id: 'o', symbol: 'BTC', timeframe: '60', side: 'short', entry: 100, sl: 110, tp: 80, pip: 1, trailPct: 2,
-    placedAt: 10, endedAt: 14, outcome: 'cancelled', reason: 'user', tags: ['y'], note: 'm', ...over,
+    placedAt: 10, endedAt: 14, outcome: 'cancelled', reason: 'user', tags: ['y'], note: 'm', methodId: 'm1', ...over,
 });
 const lastTime = (w: Candle[]): number => w[w.length - 1]![0];
 const win = (from: number, to: number): Candle[] => Array.from({ length: to - from + 1 }, (_, i) => candle(from + i));
@@ -206,7 +206,7 @@ describe('dataset file', () => {
         expect(row).toEqual(expect.objectContaining({
             schema: DATASET_SCHEMA, id: 'a', symbol: 'BTC', timeframe: '60', side: 'long', entry: 100, initial_sl: 90, final_sl: 95, tp: 120,
             trail_pct: 1, pip: 1, placed_time: 10, open_time: 12, close_time: 15, bars_held: 3, planned_rr: 2, outcome: 'sl', result_r: -0.5,
-            mfe_r: 2, mae_r: 0.5, stop_moved: true, tags: ['x'], note: 'n',
+            mfe_r: 2, mae_r: 0.5, stop_moved: true, tags: ['x'], note: 'n', method_id: 'm1',
         }));
         const context = row!.context as number[][];
         const traded = row!.trade as number[][];

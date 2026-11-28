@@ -4,6 +4,7 @@
 // Pure functions: building, parsing, and validating text; nothing here touches the browser.
 import { initialStop, isClosedTrade, isOrderRecord, plannedRR, resultR, riskOf, type SimOrderRecord, type SimTrade } from './sim-engine';
 import { isWindow, splitWindow, type Candle } from './trade-window';
+import { isSimMethod, type SimMethod } from './methods';
 
 export const ARCHIVE_FORMAT = 'vela.tradingSim';
 export const ARCHIVE_VERSION = 1;
@@ -14,11 +15,11 @@ export const MAX_IMAGE_CHARS = 3 * 1024 * 1024;
  *  so adding one forces a decision on how the backup and the dataset carry it. */
 const TRADE_KEYS: Record<keyof SimTrade, true> = {
     id: true, symbol: true, timeframe: true, side: true, entry: true, sl: true, tp: true, openTime: true, pip: true, mfe: true, mae: true,
-    initialSl: true, trailPct: true, peak: true, placedAt: true, tags: true, note: true, closeTime: true, exit: true, outcome: true,
+    initialSl: true, trailPct: true, peak: true, placedAt: true, tags: true, note: true, methodId: true, closeTime: true, exit: true, outcome: true,
 };
 const ORDER_KEYS: Record<keyof SimOrderRecord, true> = {
     id: true, symbol: true, timeframe: true, side: true, entry: true, sl: true, tp: true, pip: true, trailPct: true,
-    placedAt: true, endedAt: true, outcome: true, reason: true, tags: true, note: true,
+    placedAt: true, endedAt: true, outcome: true, reason: true, tags: true, note: true, methodId: true,
 };
 export const TRADE_FIELDS = Object.keys(TRADE_KEYS) as Array<keyof SimTrade>;
 export const ORDER_FIELDS = Object.keys(ORDER_KEYS) as Array<keyof SimOrderRecord>;
@@ -37,6 +38,8 @@ export interface Backup {
     orders: SimOrderRecord[];
     windows: Record<string, Candle[]>;
     images: Record<string, ShotPair>;
+    /** The trading methods the trades point at; absent in backups made before methods (and when there are none). */
+    methods?: SimMethod[];
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -55,7 +58,10 @@ export function buildBackup(input: {
     images: Record<string, ShotPair>;
     includeImages: boolean;
     now: number;
+    /** The user's methods; omitted means none. */
+    methods?: readonly SimMethod[];
 }): Backup {
+    const methods = input.methods ?? [];
     return {
         format: ARCHIVE_FORMAT,
         version: ARCHIVE_VERSION,
@@ -65,6 +71,7 @@ export function buildBackup(input: {
         orders: input.orders.map((o) => ({ ...o })),
         windows: { ...input.windows },
         images: input.includeImages ? { ...input.images } : {},
+        ...(methods.length ? { methods: methods.map((m) => ({ ...m, ...(m.session ? { session: { ...m.session } } : {}) })) } : {}),
     };
 }
 
@@ -134,8 +141,13 @@ export function parseBackup(text: string): ParsedBackup {
             if (!FORBIDDEN_KEYS.has(symbol) && typeof pip === 'number' && Number.isFinite(pip) && pip > 0) pipSizes[symbol] = pip;
         }
     }
+    // Methods are optional (older backups have none); a malformed one is dropped, never fatal.
+    const methods: SimMethod[] = [];
+    for (const m of Array.isArray(raw.methods) ? raw.methods : []) {
+        if (isSimMethod(m) && usableId(m.id) && !methods.some((x) => x.id === m.id)) methods.push({ id: m.id, name: m.name, createdAt: m.createdAt, ...(m.session ? { session: m.session } : {}) });
+    }
     const exportedAt = typeof raw.exportedAt === 'number' && Number.isFinite(raw.exportedAt) ? raw.exportedAt : 0;
-    return { ok: true, backup: { format: ARCHIVE_FORMAT, version: raw.version, exportedAt, pipSizes, trades, orders, windows, images }, invalid, droppedMedia };
+    return { ok: true, backup: { format: ARCHIVE_FORMAT, version: raw.version, exportedAt, pipSizes, trades, orders, windows, images, methods }, invalid, droppedMedia };
 }
 
 const windowOf = (windows: Record<string, Candle[]>, id: string): Candle[] | undefined => (Object.prototype.hasOwnProperty.call(windows, id) ? windows[id] : undefined);
@@ -160,7 +172,7 @@ export function buildDataset(input: { trades: readonly SimTrade[]; orders: reado
                 bars_held: w ? trade.filter((c) => c[0] > t.openTime && c[0] <= (t.closeTime ?? -Infinity)).length : null,
                 planned_rr: plannedRR(t), outcome: t.outcome ?? null, result_r: resultR(t),
                 mfe_r: risk > 0 ? t.mfe / risk : null, mae_r: risk > 0 ? t.mae / risk : null, stop_moved: t.sl !== initialStop(t),
-                tags: t.tags ?? [], note: t.note ?? null, context, trade,
+                tags: t.tags ?? [], note: t.note ?? null, method_id: t.methodId ?? null, context, trade,
             }),
         );
     }
@@ -173,7 +185,7 @@ export function buildDataset(input: { trades: readonly SimTrade[]; orders: reado
                 entry: o.entry, initial_sl: o.sl, final_sl: o.sl, tp: o.tp, trail_pct: o.trailPct ?? null, pip: o.pip,
                 placed_time: o.placedAt, open_time: null, close_time: o.endedAt, bars_held: null,
                 planned_rr: plannedRR({ entry: o.entry, sl: o.sl, tp: o.tp }), outcome: o.outcome, result_r: null,
-                mfe_r: null, mae_r: null, stop_moved: false, tags: o.tags ?? [], note: o.note ?? null, context, trade,
+                mfe_r: null, mae_r: null, stop_moved: false, tags: o.tags ?? [], note: o.note ?? null, method_id: o.methodId ?? null, context, trade,
             }),
         );
     }
