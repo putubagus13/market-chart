@@ -6,6 +6,13 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Backtest by method.** The trade simulator groups your trades by trading method, such as
+  S&R or Breakout. The new **Methods** tab shows a card per method with its trades, win rate,
+  and net result, and where its last replay stood. **Continue** on a card switches the chart back
+  to that method's symbol and timeframe and resumes the bar replay at its last bar. New orders
+  join the active method; trades from before, or from a deleted method, appear under **No
+  method** and can be moved. The Stats tab can show one method at a time, the History tab can
+  be filtered by symbol and by method, and backups carry the methods.
 - **Bybit data.** A new Bybit provider (`@luxalgo/vela/providers/bybit`) serves spot pairs
   (`BTCUSDT`) and perpetual contracts (`BTCUSDT.P`, the same suffix as Binance). It streams live
   candles, builds timeframes Bybit does not serve from smaller ones, and uses whichever of

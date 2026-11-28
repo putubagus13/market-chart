@@ -102,16 +102,42 @@ before a bar is the one that bar is tested against.
 Moving the replay to another bar, or leaving it, cancels the open trades and the pending
 orders: they are not recorded.
 
+### Methods
+
+Group your backtests by the way you trade. On the **Methods** tab, type a name such as `S&R` or
+`Breakout` and select **Add method**. Each method gets a card with its number of trades, its win
+rate, its net result in R, and where its last replay stood (symbol, timeframe, and bar).
+
+- **Choose the active method** with the **Method** menu at the top of the **Order** tab. Every
+  order you place joins the active method, and keeps it even if you switch methods before a
+  pending order fills.
+- **Continue** on a card makes that method active, switches the chart back to its last symbol
+  and timeframe, and starts the bar replay again at its last bar. If the symbol cannot be
+  opened (for example, its data source is blocked on your network), the method still becomes
+  active and a message explains why the replay did not start.
+- **Move a trade** to another method with the **Method** menu on its card in the **History**
+  tab.
+- **Rename** a method from its card, or **Delete method** (click twice to confirm). Its trades
+  are kept and move to **No method**.
+
+Trades placed before you had methods, and trades whose method was deleted, are on the **No
+method** card. Methods are saved with the workspace and in the backup file.
+
 ### History and statistics
 
 Closed trades go to the **History** tab, newest first, each with its side, entry and exit, its
-result in R (multiples of the risk) and in pips, and how it closed. Remove one trade with its
+result in R (multiples of the risk) and in pips, and how it closed. The **Symbol** and **Method**
+menus at the top narrow the list to one market and one method; the same market written with or
+without its exchange (`binance:BTCUSDT`, `BTCUSDT`) counts as one. The filters change only what
+the list shows: exports and **Clear history** still cover every trade. Remove one trade with its
 trash button, or every trade with **Clear history** (click twice to confirm). The trades are
 saved with the rest of the workspace when you use `persist`. The candles and screenshots of
 each trade are kept in your browser (see [Trade journal and dataset](#trade-journal-and-dataset)).
 
-The **Stats** tab shows your results as figures and charts. The **Statistics for** menu at the
-top scopes everything below it to the chart's symbol or to all symbols. From top to bottom:
+The **Stats** tab shows your results as figures and charts. The **Method** menu at the top shows
+one method, all of them, or the trades with no method; it follows the active method until you
+pick one. The **Statistics for** menu under it scopes everything below to the chart's symbol or
+to all symbols. From top to bottom:
 
 - **Net result**: the sum of every result in R (multiples of the risk), with the number of
   trades and the net in pips under it.
