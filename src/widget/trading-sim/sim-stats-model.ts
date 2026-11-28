@@ -72,3 +72,9 @@ export function buildStatsModel(stats: SimStats): StatsModel {
         samplesToRecommend: Math.max(0, MIN_SAMPLE - bestSample),
     };
 }
+
+/** `+2.00R`, `−1.00R`, `0.00R` — a true minus sign, so a loss never reads as a hyphen. */
+export function signedR(fmt: { price(value: number, options?: { decimals?: number }): string }, v: number, decimals = 2): string {
+    const sign = v > 1e-9 ? '+' : v < -1e-9 ? '\u2212' : '';
+    return `${sign}${fmt.price(Math.abs(v), { decimals })}R`;
+}

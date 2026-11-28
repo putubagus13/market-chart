@@ -4,6 +4,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SimStatsView } from '../src/widget/trading-sim/sim-stats-view';
 import { PipSizes } from '../src/widget/trading-sim/pip-sizes';
+import { MethodBook } from '../src/widget/trading-sim/methods';
+import { NO_METHOD } from '../src/widget/trading-sim/method-cards';
 import type { SimTrade } from '../src/widget/trading-sim/sim-engine';
 import type { WidgetContext } from '../src/widget/contributions';
 import { createTranslator, registerLocale } from '../src/plugin';
@@ -176,5 +178,69 @@ describe('the Stats tab', () => {
         expect(pips.get('BTC')).toBe(10);
         view.render([closed(0, 'tp')], 'BTC');
         expect($('.vela-sim-hero')!.textContent).toContain('2.0 pips');
+    });
+});
+
+describe('statistics per method', () => {
+    afterEach(() => document.body.replaceChildren());
+    const hero = (el: HTMLElement): string => el.querySelector('.vela-sim-hero')!.textContent ?? '';
+
+    function withMethods() {
+        const s = setup();
+        const book = new MethodBook();
+        const a = book.add('S&R', 1);
+        const b = book.add('Breakout', 1);
+        if (!a.ok || !b.ok) throw new Error('add');
+        return { ...s, book, A: a.method.id, B: b.method.id };
+    }
+
+    it('the method filter narrows the statistics', () => {
+        const m = withMethods();
+        const trades = [closed(1, 'tp', { methodId: m.A }), closed(2, 'tp', { methodId: m.A }), closed(3, 'sl', { methodId: m.B })];
+        m.view.render(trades, 'BTC', { book: m.book, follow: 'all' });
+        expect(hero(m.view.el)).toContain('+3.00R');
+        m.view.setMethodFilter(m.A);
+        expect(hero(m.view.el)).toContain('+4.00R');
+        m.view.setMethodFilter(m.B);
+        expect(hero(m.view.el)).toContain('−1.00R');
+    });
+
+    it('"No method" counts trades with no method or a deleted one', () => {
+        const m = withMethods();
+        const trades = [closed(1, 'tp'), closed(2, 'sl', { methodId: 'm_gone' }), closed(3, 'tp', { methodId: m.A })];
+        m.view.render(trades, 'BTC', { book: m.book, follow: NO_METHOD });
+        expect(hero(m.view.el)).toContain('+1.00R');
+    });
+
+    it('the symbol scope still applies inside a method', () => {
+        const m = withMethods();
+        const trades = [closed(1, 'tp', { methodId: m.A }), closed(2, 'sl', { methodId: m.A, symbol: 'ETH' })];
+        m.view.render(trades, 'BTC', { book: m.book, follow: m.A });
+        expect(hero(m.view.el)).toContain('+2.00R');
+        m.view.setScope('all');
+        expect(hero(m.view.el)).toContain('+1.00R');
+    });
+
+    it('the filter follows the active method until the user picks one', () => {
+        const m = withMethods();
+        const trades = [closed(1, 'tp', { methodId: m.A }), closed(2, 'sl', { methodId: m.B })];
+        m.view.render(trades, 'BTC', { book: m.book, follow: m.A });
+        expect(hero(m.view.el)).toContain('+2.00R');
+        m.view.render(trades, 'BTC', { book: m.book, follow: m.B });
+        expect(hero(m.view.el)).toContain('−1.00R');
+        m.view.setMethodFilter('all');
+        m.view.render(trades, 'BTC', { book: m.book, follow: m.A });
+        expect(hero(m.view.el)).toContain('+1.00R');
+    });
+
+    it('shows the method picker only when there are methods', () => {
+        const m = withMethods();
+        const shown = (): boolean => !m.view.el.querySelector('.vela-sim-method-filter')!.closest('[hidden]');
+        m.view.render([], 'BTC', { book: m.book, follow: 'all' });
+        expect(shown()).toBe(true);
+        m.view.render([], 'BTC', { book: new MethodBook(), follow: 'all' });
+        expect(shown()).toBe(false);
+        m.view.render([], 'BTC');
+        expect(shown()).toBe(false);
     });
 });

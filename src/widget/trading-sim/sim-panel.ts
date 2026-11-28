@@ -3,6 +3,10 @@
 // target the user drags into place; placing it opens a simulated trade that the replayed
 // bars close at its stop or target. Closed trades build a history with statistics, saved in
 // the shell's document.
+import { MethodBook } from './methods';
+import { MethodCards, METHOD_TEXT, NO_METHOD } from './method-cards';
+import { ALL, filterHistory, historySymbols, type HistoryFilter } from './history-filter';
+import { createSelect } from '@luxalgo/vela-ui/select';
 import type { Vela } from '../../Vela';
 import type { ShotPair } from './trade-archive';
 import type { OHLCV } from '../../core/model/ohlcv';
@@ -119,6 +123,9 @@ const TEXT = {
     stopInvalid: msg('widget.sim.stop.invalid', 'A stop must be a positive price'),
     toBreakeven: msg('widget.sim.stop.toBreakeven', 'SL → break-even'),
     slWas: msg('widget.sim.slWas', 'was {price}'),
+    historySymbol: msg('widget.sim.history.symbol', 'Symbol'),
+    historyAllSymbols: msg('widget.sim.history.allSymbols', 'All symbols'),
+    historyNoMatch: msg('widget.sim.history.noMatch', 'No trades match these filters.'),
 };
 
 /** Stop distance of a new position, in average true ranges; the target sits at twice that. */
@@ -137,7 +144,9 @@ const STYLE_ID = 'vela-widget-sim';
 const CSS = css`@layer vela.chrome {
 
 .vela-sim:where(:not([hidden])) { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12px; }
-.vela-sim-tabs { padding: 4px 8px 0; border-bottom: 1px solid ${t.border}; }
+.vela-sim-history-filters:where(:not([hidden])) { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+/* A panel dragged narrower than its tabs scrolls them sideways instead of hiding the last ones. */
+.vela-sim-tabs { padding: 4px 8px 0; border-bottom: 1px solid ${t.border}; overflow-x: auto; scrollbar-width: thin; }
 .vela-sim-page { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
 .vela-sim-note { color: ${t.fg.muted}; line-height: 1.45; margin: 0 0 10px; }
 .vela-sim-sides:where(:not([hidden])) { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
@@ -219,6 +228,28 @@ export function simulatorOf(ctx: Pick<WidgetContext, 'host'>): SimulationEngine 
     return e;
 }
 
+/** Menu entries for market keys: the ticker alone, or the ticker and its venue when two venues share it. */
+function symbolOptions(keys: readonly string[]): Array<{ value: string; label: string }> {
+    const ticker = (k: string): string => k.replace(/^[^:]*:/, '');
+    return keys.map((k) => {
+        const shared = keys.filter((x) => ticker(x) === ticker(k)).length > 1;
+        const venue = k.includes(':') ? k.slice(0, k.indexOf(':')) : '';
+        return { value: k, label: shared && venue ? `${ticker(k)} · ${venue}` : ticker(k) };
+    });
+}
+
+/** How long Continue waits for the method's symbol and timeframe to load before giving up. */
+const MARKET_WAIT_MS = 15_000;
+
+/** The user's trading methods, one book per shell like the simulator. */
+const methodBooks = new WeakMap<HTMLElement, MethodBook>();
+
+export function methodsOf(ctx: Pick<WidgetContext, 'host'>): MethodBook {
+    let b = methodBooks.get(ctx.host);
+    if (!b) methodBooks.set(ctx.host, (b = new MethodBook()));
+    return b;
+}
+
 const evidences = new WeakMap<HTMLElement, TradeEvidence>();
 
 /** The candles and screenshots of a shell's trades. `store` applies when the shell has none yet (tests pass a fake). */
@@ -232,15 +263,16 @@ export function evidenceOf(ctx: Pick<WidgetContext, 'host' | 'i18n' | 'toast'>, 
 }
 
 /** What the shell's document keeps of the simulator, or undefined when there is nothing to keep. */
-export function serializeSim(engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence): Record<string, unknown> | undefined {
+export function serializeSim(engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence, methods: MethodBook): Record<string, unknown> | undefined {
     const pipSizes = pips.toJSON();
-    if (!(engine.history.length || engine.orderLog.length || Object.keys(pipSizes).length || !evidence.screenshots)) return undefined;
-    return { ...engine.toJSON(), pipSizes, settings: { screenshots: evidence.screenshots } };
+    if (!(engine.history.length || engine.orderLog.length || Object.keys(pipSizes).length || !evidence.screenshots || methods.methods.length)) return undefined;
+    return { ...engine.toJSON(), pipSizes, settings: { screenshots: evidence.screenshots }, methods: methods.toJSON() };
 }
 
-export function restoreSim(payload: unknown, engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence): void {
-    const saved = payload as { pipSizes?: unknown; settings?: { screenshots?: unknown } } | null;
+export function restoreSim(payload: unknown, engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence, methods: MethodBook): void {
+    const saved = payload as { pipSizes?: unknown; settings?: { screenshots?: unknown }; methods?: unknown } | null;
     engine.restoreHistory(payload);
+    methods.restore(saved?.methods);
     pips.restore(saved?.pipSizes);
     if (typeof saved?.settings?.screenshots === 'boolean') evidence.screenshots = saved.settings.screenshots;
 }
@@ -294,11 +326,24 @@ function levelsOf(chart: Vela, id: string): { entry: number; sl: number; tp: num
 
 export class TradingSimView {
     readonly el: HTMLElement;
-    private readonly pages: Record<'order' | 'positions' | 'history' | 'stats', HTMLElement>;
+    private readonly pages: Record<'methods' | 'order' | 'positions' | 'history' | 'stats', HTMLElement>;
     private readonly tabs: ReturnType<typeof createTabs>;
     private chart: Vela | null = null;
     private chartOffs: Array<() => void> = [];
     private readonly offs: Array<() => void> = [];
+    /** The user's trading methods (shared with the saved document through `methodsOf`). */
+    private readonly methods: MethodBook;
+    private readonly methodCards: MethodCards;
+    /** The Order tab's method picker, rebuilt when the methods or the active one change (a select cannot swap its options). */
+    private methodPick!: HTMLElement;
+    private methodPickSig = '';
+    /** The method the running replay records into: the one it was started for, or the last one that traded in it. */
+    private replayOwner: string | null = null;
+    /** Counts Continue requests, so a newer one (or closing the panel) cancels an older one still waiting. */
+    private continueSeq = 0;
+    private cancelWait: (() => void) | null = null;
+    /** What the History tab shows; for this session only. */
+    private historyFilter: HistoryFilter = { symbol: ALL, method: ALL };
     private draft: Draft | null = null;
     /** The drawing of each open trade. */
     private readonly drawingOf = new Map<string, DrawingRef>();
@@ -361,14 +406,24 @@ export class TradingSimView {
         private readonly opts: ViewOptions = {},
     ) {
         injectChromeStyles(STYLE_ID, CSS);
+        this.methods = methodsOf(ctx);
         const doc = ctx.host.ownerDocument;
         this.el = doc.createElement('div');
         this.el.className = 'vela-sim';
         const page = (): HTMLElement => Object.assign(doc.createElement('div'), { className: 'vela-sim-page' });
-        this.pages = { order: page(), positions: page(), history: page(), stats: page() };
-        this.tabs = createTabs({ items: this.tabItems(), defaultValue: 'order', className: 'vela-sim-tabs', onValueChange: () => this.render() });
+        this.pages = { methods: page(), order: page(), positions: page(), history: page(), stats: page() };
+        // With methods to pick from, the panel opens on them; a first visit opens on the order form as before.
+        this.tabs = createTabs({ items: this.tabItems(), defaultValue: this.methods.methods.length ? 'methods' : 'order', className: 'vela-sim-tabs', onValueChange: () => this.render() });
         for (const [value, el] of Object.entries(this.pages)) this.tabs.panel(value, el);
         this.statsView = new SimStatsView(ctx, pips);
+        this.methodCards = new MethodCards(ctx, this.methods, {
+            onContinue: (id) => void this.continueMethod(id),
+            onDelete: (id) => {
+                this.engine.unassignMethod(id); // its trades move to "No method" before the method goes
+                this.methods.remove(id);
+            },
+        });
+        this.pages.methods.append(this.methodCards.el);
         this.pages.stats.append(this.statsView.el);
         this.buildOrderPage();
         this.pages.positions.addEventListener('focusout', (e) => {
@@ -380,6 +435,10 @@ export class TradingSimView {
         });
         this.el.append(this.tabs.el, ...Object.values(this.pages));
         this.offs.push(
+            this.methods.subscribe(() => {
+                this.ctx.stateChanged();
+                this.render();
+            }),
             engine.subscribe(() => {
                 this.ctx.stateChanged();
                 this.syncStopDrawings();
@@ -405,9 +464,19 @@ export class TradingSimView {
         const replay = replayOf(ctx);
         if (replay) {
             this.offs.push(
-                replay.on('replay:start', () => this.onReplayMoved()),
-                replay.on('replay:end', () => this.onReplayMoved()),
-                replay.on('replay:step', () => this.render()),
+                replay.on('replay:start', () => {
+                    this.replayOwner = this.methods.activeId;
+                    this.recordSession();
+                    this.onReplayMoved();
+                }),
+                replay.on('replay:end', () => {
+                    this.replayOwner = null;
+                    this.onReplayMoved();
+                }),
+                replay.on('replay:step', () => {
+                    this.recordSession();
+                    this.render();
+                }),
             );
         }
         this.render();
@@ -416,6 +485,7 @@ export class TradingSimView {
     private tabItems() {
         const tr = this.ctx.i18n;
         return [
+            { value: 'methods', label: tr.t(METHOD_TEXT.tabMethods), count: this.methods.methods.length || null },
             { value: 'order', label: tr.t(TEXT.tabOrder) },
             { value: 'positions', label: tr.t(TEXT.tabPositions), count: this.engine.openTrades.length || null },
             { value: 'history', label: tr.t(TEXT.tabHistory), count: this.engine.history.length || null },
@@ -659,9 +729,12 @@ export class TradingSimView {
         const { symbol = '', timeframe = '' } = chart.market;
         const tags = parseTags(this.tagsInput.input.value);
         const note = cleanNote(this.noteInput.input.value);
-        const full = { ...order, symbol, timeframe, openTime: last.time, pip, trailPct: this.trailOn ? this.trailPct : undefined, ...(tags.length ? { tags } : {}), ...(note ? { note } : {}) };
+        const methodId = this.methods.activeId;
+        const full = { ...order, symbol, timeframe, openTime: last.time, pip, trailPct: this.trailOn ? this.trailPct : undefined, ...(tags.length ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
         const placed = limit ? this.engine.placePending(full, last.close) : this.engine.place(full);
         if (!placed) return;
+        this.replayOwner = this.methods.activeId; // trading in this replay makes it this method's
+        this.recordSession();
         const seen = this.seenBar;
         this.evidence.begin(placed.id, symbol, timeframe, last.time, barsUpTo(chart, symbol, timeframe, last.time, LOOKBACK_BARS).then((b) => contextWindow(this.withSeen(b, seen), last.time)));
         void this.shoot(placed.id, 'open');
@@ -782,6 +855,8 @@ export class TradingSimView {
 
     private render(): void {
         this.tabs.setItems(this.tabItems());
+        this.methodCards.render(this.engine.history);
+        this.renderMethodPick();
         this.renderOrder();
         this.renderPositions();
         this.renderHistory();
@@ -826,6 +901,9 @@ export class TradingSimView {
         const doc = this.ctx.host.ownerDocument;
         const el = (tag: string, className: string): HTMLElement => Object.assign(doc.createElement(tag), { className });
         const page = this.pages.order;
+
+        this.methodPick = el('div', 'vela-sim-row vela-sim-method-pick');
+        this.methodPick.dataset.wide = '';
 
         this.orderNeed = el('div', 'vela-sim-need');
         this.needNote = el('p', 'vela-sim-note');
@@ -876,7 +954,155 @@ export class TradingSimView {
         this.orderActions.append(this.placeBtn.el, this.cancelBtn.el);
 
         this.orderMain.append(sides, this.orderForm, this.orderDetails, this.orderWarning, this.orderActions);
-        page.append(this.orderNeed, this.orderMain);
+        page.append(this.methodPick, this.orderNeed, this.orderMain);
+    }
+
+    /** The options of a method picker: every method, then "No method". */
+    private methodOptions(): Array<{ value: string; label: string }> {
+        return [...this.methods.methods.map((m) => ({ value: m.id, label: m.name })), { value: NO_METHOD, label: this.ctx.i18n.t(METHOD_TEXT.noMethod) }];
+    }
+
+    /** The Order tab's "Method" picker: which method new orders join. Hidden until a method exists. */
+    private renderMethodPick(): void {
+        const tr = this.ctx.i18n;
+        const sig = JSON.stringify([this.methods.methods.map((m) => [m.id, m.name]), this.methods.activeId, tr.locale]);
+        if (sig === this.methodPickSig) return;
+        this.methodPickSig = sig;
+        this.methodPick.hidden = this.methods.methods.length === 0;
+        if (this.methodPick.hidden) {
+            this.methodPick.replaceChildren();
+            return;
+        }
+        const label = Object.assign(this.el.ownerDocument.createElement('span'), { textContent: tr.t(METHOD_TEXT.method) });
+        const select = createSelect({
+            options: this.methodOptions(),
+            value: this.methods.activeId ?? NO_METHOD,
+            size: 'sm',
+            list: { host: this.ctx.host },
+            onValueChange: (v) => this.chooseMethod(v === NO_METHOD ? null : v),
+        });
+        select.el.setAttribute('aria-label', tr.t(METHOD_TEXT.method));
+        this.methodPick.replaceChildren(label, select.el);
+    }
+
+    /** Narrow the History tab to one symbol and/or one method (`'all'` for every one). */
+    setHistoryFilter(f: Partial<HistoryFilter>): void {
+        this.historyFilter = { ...this.historyFilter, ...f };
+        this.render();
+    }
+
+    /** One key per market: the shell's canonical `PREFIX:TICKER`, so two spellings of one market group together. */
+    private symbolKey(): (symbol: string) => string {
+        const data = this.chart?.data;
+        return (symbol) => data?.canonicalSymbol?.(symbol) ?? symbol;
+    }
+
+    /** The History tab's filter row: Symbol always, Method once there are methods. */
+    private historyFilters(symbols: readonly string[]): HTMLElement {
+        const tr = this.ctx.i18n;
+        const doc = this.el.ownerDocument;
+        const row = Object.assign(doc.createElement('div'), { className: 'vela-sim-history-filters' });
+        const pick = (label: MessageLike, options: Array<{ value: string; label: string }>, value: string, onChange: (v: string) => void): HTMLElement => {
+            const select = createSelect({ options, value, size: 'sm', list: { host: this.ctx.host }, onValueChange: onChange });
+            select.el.setAttribute('aria-label', tr.t(label));
+            return select.el;
+        };
+        row.append(
+            pick(TEXT.historySymbol, [{ value: ALL, label: tr.t(TEXT.historyAllSymbols) }, ...symbolOptions(symbols)], this.historyFilter.symbol, (v) => this.setHistoryFilter({ symbol: v })),
+        );
+        if (this.methods.methods.length) {
+            row.append(pick(METHOD_TEXT.method, [{ value: ALL, label: tr.t(METHOD_TEXT.allMethods) }, ...this.methodOptions()], this.historyFilter.method, (v) => this.setHistoryFilter({ method: v })));
+        }
+        return row;
+    }
+
+    /** Make `methodId` the method new orders join (`null` for none). */
+    chooseMethod(methodId: string | null): void {
+        this.methods.setActive(methodId);
+    }
+
+    /** Put a trade or order under another method (`null` for none). */
+    moveToMethod(id: string, methodId: string | null): void {
+        this.engine.setMethod(id, methodId);
+    }
+
+    /**
+     * A card's Continue: the method becomes active and the order form opens. When the method has a saved session,
+     * the chart goes back to its symbol and timeframe and the bar replay starts again at its last bar. A symbol no
+     * source serves today, or a replay that will not start, is reported; the method stays active either way. A newer
+     * Continue, or closing the panel, cancels one still waiting for its market.
+     */
+    async continueMethod(methodId: string | null): Promise<void> {
+        const seq = ++this.continueSeq;
+        this.cancelWait?.();
+        const current = (): boolean => seq === this.continueSeq;
+        const tr = this.ctx.i18n;
+        this.methods.setActive(methodId);
+        this.tabs.setValue('order');
+        this.render();
+        const session = methodId ? this.methods.methods.find((m) => m.id === methodId)?.session : undefined;
+        const chart = this.chart;
+        const replay = replayOf(this.ctx);
+        if (!session || !chart || !replay) return;
+        const shown = session.symbol.replace(/^[^:]*:/, '');
+        // Checked before anything stops: a symbol that cannot be opened must not cost the running replay its trades.
+        if (chart.data.resolve(session.symbol) === null) {
+            this.ctx.toast(tr.t(METHOD_TEXT.cannotOpen, { symbol: shown }), 'error');
+            return;
+        }
+        const shows = (): boolean => chart.market.symbol === session.symbol && chart.market.timeframe === session.timeframe;
+        // Already replaying this method where it stands: continuing means carrying on, open trades and all.
+        if (replay.state.active && shows() && this.replayOwner === methodId) return;
+        // A replay survives a market switch, so the old one is ended first: the new one starts on the method's bars.
+        if (replay.state.active) replay.stop();
+        if (!shows()) {
+            const loaded = new Promise<boolean>((resolve) => {
+                let off = (): void => {};
+                const finish = (ok: boolean): void => {
+                    clearTimeout(timer);
+                    off();
+                    if (this.cancelWait === cancel) this.cancelWait = null;
+                    resolve(ok);
+                };
+                const cancel = (): void => finish(false);
+                const timer = setTimeout(cancel, MARKET_WAIT_MS);
+                off = chart.on('load:end', () => {
+                    if (shows()) finish(true);
+                });
+                this.cancelWait = cancel;
+            });
+            if (chart.market.symbol !== session.symbol) this.ctx.setSymbol(session.symbol);
+            if (chart.market.timeframe !== session.timeframe) this.ctx.setTimeframe(session.timeframe);
+            const ok = await loaded;
+            if (!current()) return; // a newer Continue, or the panel closed
+            if (!ok) {
+                this.ctx.toast(tr.t(METHOD_TEXT.cannotOpen, { symbol: shown }), 'error');
+                return;
+            }
+        }
+        // The replay API does not reject when it cannot honour a start: it simply does not start. Read its state.
+        let started = false;
+        try {
+            await replay.start({ from: session.cursorTime });
+            started = replay.state.active && replay.state.cursorTime != null;
+        } catch {
+            started = false;
+        }
+        if (!current()) return;
+        if (!started) this.ctx.toast(tr.t(METHOD_TEXT.cannotResume, { date: tr.format.timeStamp(session.cursorTime) }), 'error');
+    }
+
+    /** Remember where the active method's replay stands (its symbol, timeframe and bar), so Continue can return there. */
+    private recordSession(): void {
+        const id = this.methods.activeId;
+        const chart = this.chart;
+        const replay = replayOf(this.ctx);
+        const cursorTime = replay?.state.cursorTime;
+        // Only into the method this replay belongs to: switching methods mid-replay must not move one method's
+        // position into another's session.
+        if (!id || id !== this.replayOwner || !chart || !replay?.state.active || cursorTime == null) return;
+        const { symbol = '', timeframe = '' } = chart.market;
+        if (symbol && timeframe) this.methods.recordSession(id, { symbol, timeframe, cursorTime });
     }
 
     private typeItems() {
@@ -1022,7 +1248,7 @@ export class TradingSimView {
             `SL ${this.fmtPrice(trade.sl, decimals)}${was} · TP ${this.fmtPrice(trade.tp, decimals)} · 1:${this.fmtNum(plannedRR(trade))}${trail}${outcome}`;
         card.append(title, rEl, action, sub);
         if (kind === 'open') card.append(...this.stopControls(trade, decimals));
-        card.append(this.labelRow(trade.id, trade.tags, trade.note));
+        card.append(this.labelRow(trade.id, trade.tags, trade.note, trade.methodId));
         if (kind === 'closed') {
             const strip = this.shotStrip(trade.id);
             if (strip) card.append(strip);
@@ -1067,7 +1293,7 @@ export class TradingSimView {
     }
 
     /** Tags and a note for a trade or order the engine holds; each change is saved at once. */
-    private labelRow(id: string, tags: readonly string[] | undefined, note: string | undefined): HTMLElement {
+    private labelRow(id: string, tags: readonly string[] | undefined, note: string | undefined, methodId?: string): HTMLElement {
         const doc = this.el.ownerDocument;
         const tr = this.ctx.i18n;
         const row = Object.assign(doc.createElement('div'), { className: 'vela-sim-labels' });
@@ -1084,6 +1310,17 @@ export class TradingSimView {
         tagsInput.input.addEventListener('change', commit);
         noteInput.input.addEventListener('change', commit);
         row.append(tagsInput.el, noteInput.el);
+        if (this.methods.methods.length) {
+            const pick = createSelect({
+                options: this.methodOptions(),
+                value: this.methods.has(methodId) ? methodId! : NO_METHOD,
+                size: 'sm',
+                list: { host: this.ctx.host },
+                onValueChange: (v) => this.moveToMethod(id, v === NO_METHOD ? null : v),
+            });
+            pick.el.setAttribute('aria-label', tr.t(METHOD_TEXT.method));
+            row.append(pick.el);
+        }
         return row;
     }
 
@@ -1162,7 +1399,7 @@ export class TradingSimView {
         const remove = createButton({ icon: 'trash', size: 'icon-xs', variant: 'ghost', label: tr.t(TEXT.removeOrder), onClick: () => this.engine.removeOrderRecord(record.id) }).el;
         const sub = Object.assign(doc.createElement('span'), { className: 'vela-sim-trade-sub' });
         sub.textContent = `SL ${this.fmtPrice(record.sl, decimals)} · TP ${this.fmtPrice(record.tp, decimals)} · 1:${this.fmtNum(plannedRR(record))} · ${tr.t(record.outcome === 'cancelled' ? TEXT.outcomeCancelled : TEXT.outcomeUnfilled)}`;
-        card.append(title, price, remove, sub, this.labelRow(record.id, record.tags, record.note));
+        card.append(title, price, remove, sub, this.labelRow(record.id, record.tags, record.note, record.methodId));
         return card;
     }
 
@@ -1185,7 +1422,7 @@ export class TradingSimView {
         const sub = Object.assign(doc.createElement('span'), { className: 'vela-sim-trade-sub' });
         const trail = order.trailPct !== undefined ? ` · ${tr.t(TEXT.trailSub, { pct: String(order.trailPct) })}` : '';
         sub.textContent = `SL ${this.fmtPrice(order.sl, decimals)} · TP ${this.fmtPrice(order.tp, decimals)} · 1:${this.fmtNum(plannedRR(order))}${trail}`;
-        card.append(title, price, cancel, sub, this.labelRow(order.id, order.tags, order.note));
+        card.append(title, price, cancel, sub, this.labelRow(order.id, order.tags, order.note, order.methodId));
         return card;
     }
 
@@ -1231,17 +1468,26 @@ export class TradingSimView {
         }
         this.historyDirty = false;
         // A replay step changes nothing this page shows: rebuilding its cards (and their images) each bar is waste.
-        const sig = JSON.stringify([this.engine.history, this.engine.orderLog, tr.locale, this.pips.toJSON(), this.confirmClear, this.includeShots, this.evidence.screenshots, this.tabs.value === 'history', this.shotRev]);
+        // A filter on a symbol or a method that has nothing left (removed, deleted) falls back to everything.
+        const allItems = [...this.engine.history, ...this.engine.orderLog];
+        const keyOf = this.symbolKey();
+        const symbols = historySymbols(allItems, keyOf);
+        if (this.historyFilter.symbol !== ALL && !symbols.includes(this.historyFilter.symbol)) this.historyFilter = { ...this.historyFilter, symbol: ALL };
+        if (this.historyFilter.method !== ALL && this.historyFilter.method !== NO_METHOD && !this.methods.has(this.historyFilter.method)) this.historyFilter = { ...this.historyFilter, method: ALL };
+        const methodList = this.methods.methods.map((m) => [m.id, m.name]);
+        const sig = JSON.stringify([this.engine.history, this.engine.orderLog, tr.locale, this.pips.toJSON(), this.confirmClear, this.includeShots, this.evidence.screenshots, this.tabs.value === 'history', this.shotRev, this.historyFilter, methodList]);
         if (sig === this.historySig && page.childElementCount > 0) return;
         this.historySig = sig;
         page.replaceChildren();
-        const trades = [...this.engine.history].reverse();
-        const records = [...this.engine.orderLog].reverse();
-        const something = trades.length > 0 || records.length > 0;
+        const something = allItems.length > 0;
+        const trades = filterHistory(this.engine.history, this.historyFilter, this.methods, keyOf).reverse();
+        const records = filterHistory(this.engine.orderLog, this.historyFilter, this.methods, keyOf).reverse();
         if (!something) {
             this.confirmClear = false;
             page.append(this.note(TEXT.noHistory));
         } else {
+            page.append(this.historyFilters(symbols));
+            if (!trades.length && !records.length) page.append(this.note(TEXT.historyNoMatch));
             const group = (title: MessageLike | null, cards: HTMLElement[]): void => {
                 if (title) page.append(Object.assign(doc.createElement('h4'), { className: 'vela-sim-group', textContent: tr.t(title) }));
                 page.append(Object.assign(doc.createElement('div'), { className: 'vela-sim-list' }));
@@ -1305,7 +1551,7 @@ export class TradingSimView {
     async exportBackup(): Promise<void> {
         const { history, orderLog } = this.engine;
         const data = await this.evidence.read([...history, ...orderLog].map((x) => x.id));
-        const backup = buildBackup({ trades: history, orders: orderLog, pipSizes: this.pips.toJSON(), windows: data.windows, images: data.images, includeImages: this.includeShots, now: Date.now() });
+        const backup = buildBackup({ trades: history, orders: orderLog, pipSizes: this.pips.toJSON(), windows: data.windows, images: data.images, includeImages: this.includeShots, now: Date.now(), methods: this.methods.methods });
         this.download(`vela-trades-${TradingSimView.stamp()}.json`, JSON.stringify(backup), 'application/json');
     }
 
@@ -1330,6 +1576,7 @@ export class TradingSimView {
             return;
         }
         const { backup } = parsed;
+        this.methods.importMethods(backup.methods ?? []); // before the trades, so their methods exist when they land
         const held = (): Set<string> => new Set([...this.engine.history, ...this.engine.orderLog].map((x) => x.id));
         const before = held();
         const counts = this.engine.importRecords({ trades: backup.trades, orders: backup.orders });
@@ -1345,11 +1592,14 @@ export class TradingSimView {
     }
 
     private renderStats(): void {
-        this.statsView.render(this.engine.history, this.chart?.market.symbol ?? '');
+        this.statsView.render(this.engine.history, this.chart?.market.symbol ?? '', { book: this.methods, follow: this.methods.activeId ?? 'all' });
     }
 
     destroy(): void {
+        this.continueSeq += 1; // a Continue still waiting for its market stops here
+        this.cancelWait?.();
         this.statsView.destroy();
+        this.methodCards.destroy();
         for (const off of this.chartOffs.splice(0)) off();
         for (const off of this.offs.splice(0)) off();
         this.tabs.destroy();
@@ -1359,18 +1609,21 @@ export class TradingSimView {
 
 let installed = false;
 
+/** The trading simulator's id in the side-panel dock (a host can unregister it to leave the simulator out). */
+export const TRADING_SIM_PANEL = 'vela.tradingSim';
+
 /** Register the trading simulator panel and its saved history. Idempotent. */
 export function installTradingSimulator(): void {
     if (installed) return;
     installed = true;
     registerSidePanel({
-        id: 'vela.tradingSim',
+        id: TRADING_SIM_PANEL,
         title: TEXT.title,
         icon: 'trade',
         order: 40,
-        width: 320,
+        width: 380, // five tabs (Methods … Stats) with their counts fit side by side
         resizable: true,
-        minWidth: 280,
+        minWidth: 340,
         maxWidth: 560,
         mount(ctx, body) {
             const view = new TradingSimView(ctx, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx));
@@ -1385,7 +1638,7 @@ export function installTradingSimulator(): void {
     registerStatePersistence({
         key: 'vela.tradingSim',
         scope: 'global',
-        serialize: (ctx) => serializeSim(simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx)),
-        restore: (payload, ctx) => restoreSim(payload, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx)),
+        serialize: (ctx) => serializeSim(simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx)),
+        restore: (payload, ctx) => restoreSim(payload, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx)),
     });
 }

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // The simulator panel places trades with the symbol's tick size; a user pip size only changes
 // how results are read, so clearing it brings every trade back to the tick size.
-import { describe, it, expect, afterEach } from 'vitest';
-import { TradingSimView, evidenceOf, serializeSim, restoreSim } from '../src/widget/trading-sim/sim-panel';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { TradingSimView, evidenceOf, methodsOf, serializeSim, restoreSim } from '../src/widget/trading-sim/sim-panel';
+import { MethodBook, NO_METHOD } from '../src/widget/trading-sim/methods';
 import { MemoryEvidenceStore, type EvidenceStore } from '../src/widget/trading-sim/evidence-store';
 import { TradeEvidence } from '../src/widget/trading-sim/trade-evidence';
 import { computeStats } from '../src/widget/trading-sim/sim-stats';
@@ -519,18 +520,18 @@ describe('the trade journal in the panel', () => {
         t.view.placeDraft();
         t.view.cancelPendingOrder(t.engine.pendingOrders[0]!.id);
         t.evidence.screenshots = false;
-        const saved = JSON.parse(JSON.stringify(serializeSim(t.engine, t.pips, t.evidence)));
+        const saved = JSON.parse(JSON.stringify(serializeSim(t.engine, t.pips, t.evidence, new MethodBook())));
         expect(saved.orders).toHaveLength(1);
         expect(saved.settings).toEqual({ screenshots: false });
         const engine = new SimulationEngine();
         const evidence = new TradeEvidence(null, () => {});
-        restoreSim(saved, engine, new PipSizes(), evidence);
+        restoreSim(saved, engine, new PipSizes(), evidence, new MethodBook());
         expect(engine.orderLog).toEqual(t.engine.orderLog);
         expect(evidence.screenshots).toBe(false);
         const old = new SimulationEngine();
-        restoreSim({ trades: [] }, old, new PipSizes(), new TradeEvidence(null, () => {}));
+        restoreSim({ trades: [] }, old, new PipSizes(), new TradeEvidence(null, () => {}), new MethodBook());
         expect(old.history).toHaveLength(0);
-        expect(serializeSim(new SimulationEngine(), new PipSizes(), new TradeEvidence(null, () => {}))).toBeUndefined();
+        expect(serializeSim(new SimulationEngine(), new PipSizes(), new TradeEvidence(null, () => {}), new MethodBook())).toBeUndefined();
     });
 });
 
@@ -804,5 +805,576 @@ describe('after review', () => {
         expect(t.host.querySelector(`[data-trade="${id}"]`)).toBe(card);
         t.engine.setLabels(id, { tags: ['x'] });
         expect(t.host.querySelector(`[data-trade="${id}"]`)).not.toBe(card);
+    });
+});
+
+describe('backups and methods', () => {
+    /** One closed trade under `methodId`, run through the real engine. */
+    function closedTrade(methodId?: string) {
+        const e = new SimulationEngine();
+        e.place({ symbol: 'BTCUSDT', timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, ...(methodId ? { methodId } : {}) });
+        e.onBar('BTCUSDT', '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
+        return e.history[0]!;
+    }
+    const method = { id: 'm_sr', name: 'S&R', createdAt: 5 };
+    const build = (over: Partial<Parameters<typeof buildBackup>[0]> = {}) =>
+        buildBackup({ trades: [], orders: [], pipSizes: {}, windows: {}, images: {}, includeImages: false, now: 9, methods: [], ...over });
+
+    it('a backup carries the methods and each trade\'s method', () => {
+        const trade = closedTrade(method.id);
+        const parsed = parseBackup(JSON.stringify(build({ trades: [trade], methods: [method] })));
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.backup.methods).toEqual([method]);
+        expect(parsed.backup.trades[0]!.methodId).toBe(method.id);
+    });
+
+    it('writes no methods key when there are none, and a backup from before methods still imports', () => {
+        const backup = build({ trades: [closedTrade()] });
+        expect('methods' in backup).toBe(false);
+        const parsed = parseBackup(JSON.stringify(backup));
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.backup.methods).toEqual([]);
+        expect(parsed.backup.trades).toHaveLength(1);
+    });
+
+    it('malformed methods in a backup are dropped, not fatal', () => {
+        const raw = { ...build({ trades: [closedTrade()] }), methods: [{ id: 1 }, method, { id: 'x', name: '' }, 'junk'] };
+        const parsed = parseBackup(JSON.stringify(raw));
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) return;
+        expect(parsed.backup.methods).toEqual([method]);
+    });
+
+    it('the dataset names each row\'s method, null for none', () => {
+        const rows = buildDataset({ trades: [closedTrade(method.id), closedTrade()], orders: [], windows: {} }).trim().split('\n').map((l) => JSON.parse(l));
+        expect(rows.map((r) => r.method_id)).toEqual([method.id, null]);
+    });
+});
+
+describe('methods are saved with the simulator', () => {
+    const quiet = () => new TradeEvidence(null, () => {});
+
+    it('the saved payload round-trips the methods and the active one', () => {
+        const book = new MethodBook();
+        const r = book.add('S&R', 1);
+        if (!r.ok) throw new Error('add');
+        book.setActive(r.method.id);
+        book.recordSession(r.method.id, { symbol: 'binance:BTCUSDT', timeframe: '60', cursorTime: 7 });
+        const saved = JSON.parse(JSON.stringify(serializeSim(new SimulationEngine(), new PipSizes(), quiet(), book)));
+        const copy = new MethodBook();
+        restoreSim(saved, new SimulationEngine(), new PipSizes(), quiet(), copy);
+        expect(copy.toJSON()).toEqual(book.toJSON());
+    });
+
+    it('a payload with methods but no trades is still saved', () => {
+        const book = new MethodBook();
+        book.add('S&R', 1);
+        expect(serializeSim(new SimulationEngine(), new PipSizes(), quiet(), book)).toBeDefined();
+    });
+
+    it('importing a backup adds its methods without touching existing ones, renaming a clash', async () => {
+        const t = setup();
+        const book = methodsOf(t.ctx);
+        book.add('S&R', 1, 'm_a');
+        const trade = (() => {
+            const e = new SimulationEngine();
+            e.place({ symbol: 'BTCUSDT', timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, methodId: 'm_b' });
+            e.onBar('BTCUSDT', '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
+            return e.history[0]!;
+        })();
+        const backup = buildBackup({ trades: [trade], orders: [], pipSizes: {}, windows: {}, images: {}, includeImages: false, now: 1, methods: [{ id: 'm_b', name: 'S&R', createdAt: 2 }, { id: 'm_c', name: 'Breakout', createdAt: 3 }, { id: 'm_a', name: 'Other', createdAt: 4 }] });
+        await t.view.importText(JSON.stringify(backup));
+        expect(book.methods.map((m) => [m.id, m.name])).toEqual([['m_a', 'S&R'], ['m_b', 'S&R (2)'], ['m_c', 'Breakout']]);
+        expect(t.engine.history[0]!.methodId).toBe('m_b');
+    });
+
+    it('an exported backup carries the methods', async () => {
+        const downloads: Download[] = [];
+        const t = setup({ downloads });
+        methodsOf(t.ctx).add('S&R', 1, 'm_x');
+        await t.view.exportBackup();
+        expect(JSON.parse(downloads[0]!.text).methods).toEqual([{ id: 'm_x', name: 'S&R', createdAt: 1 }]);
+    });
+
+    it('a change to the methods asks the shell to save', () => {
+        const t = setup();
+        const saved = vi.fn();
+        (t.ctx as { stateChanged: () => void }).stateChanged = saved;
+        methodsOf(t.ctx).add('S&R', 1);
+        expect(saved).toHaveBeenCalled();
+    });
+});
+
+describe('the Methods tab', () => {
+    /** A closed BTCUSDT long under `methodId`: a win at its target (+2R) or a loss at its stop (−1R). */
+    function closeOne(engine: SimulationEngine, outcome: 'tp' | 'sl', methodId?: string): void {
+        const t = engine.place({ symbol: 'BTCUSDT', timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, ...(methodId ? { methodId } : {}) })!;
+        const bar = outcome === 'tp' ? { time: 2 * HOUR, low: 99, high: 125, close: 121 } : { time: 2 * HOUR, low: 85, high: 101, close: 88 };
+        engine.onBar('BTCUSDT', '60', bar);
+        expect(engine.history.some((x) => x.id === t.id)).toBe(true);
+    }
+    const card = (host: HTMLElement, id: string): HTMLElement | null => host.querySelector<HTMLElement>(`.vela-sim-method-card[data-method="${id}"]`);
+    const button = (root: HTMLElement, text: string): HTMLButtonElement => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+    const addMethod = (host: HTMLElement, name: string): void => {
+        const input = host.querySelector<HTMLInputElement>('.vela-sim-methods input[aria-label="Method name"]')!;
+        input.value = name;
+        button(host.querySelector('.vela-sim-methods')!, 'Add method').click();
+    };
+
+    it('shows one card per method with its trades, win rate and net R', () => {
+        const t = setup();
+        const book = methodsOf(t.ctx);
+        addMethod(t.host, 'S&R');
+        addMethod(t.host, 'Breakout');
+        const [sr, bo] = book.methods;
+        closeOne(t.engine, 'tp', sr!.id);
+        closeOne(t.engine, 'sl', sr!.id);
+        closeOne(t.engine, 'tp', bo!.id);
+        const fmt = t.ctx.i18n.format;
+        const srText = card(t.host, sr!.id)!.textContent!;
+        expect(srText).toContain('S&R');
+        expect(srText).toContain('2 trades');
+        // the same figures, written the same way, as the Stats tab: an unsigned win rate, a signed result in R
+        expect(srText).toContain(fmt.percent(50, { decimals: 1, signed: false }));
+        expect(srText).not.toMatch(/\+[\d.]+%/);
+        expect(srText).toContain('+1.00R');
+        const boText = card(t.host, bo!.id)!.textContent!;
+        expect(boText).toContain('1 trade');
+        expect(boText).toContain(fmt.percent(100, { decimals: 1, signed: false }));
+    });
+
+    it('a trade without a method, or with a deleted one, shows on the No method card', () => {
+        const t = setup();
+        closeOne(t.engine, 'tp');
+        closeOne(t.engine, 'sl', 'm_gone');
+        const none = card(t.host, 'none')!;
+        expect(none.textContent).toContain('No method');
+        expect(none.textContent).toContain('2 trades');
+        expect(none.textContent).toContain('+1.00R'); // +2R −1R
+        expect(button(none, 'Rename')).toBeUndefined();
+        expect(button(none, 'Delete method')).toBeUndefined();
+    });
+
+    it('shows no No method card when every trade has a method', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        closeOne(t.engine, 'tp', methodsOf(t.ctx).methods[0]!.id);
+        expect(card(t.host, 'none')).toBeNull();
+    });
+
+    it('adding rejects a duplicate name with a message and keeps the list', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        addMethod(t.host, 's&r');
+        expect(methodsOf(t.ctx).methods).toHaveLength(1);
+        expect(t.host.querySelector('.vela-sim-method-error')!.textContent).toBe('A method with that name already exists');
+        addMethod(t.host, '  ');
+        expect(t.host.querySelector('.vela-sim-method-error')!.textContent).toBe('Name the method first');
+    });
+
+    it('renames a method from its card', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        button(card(t.host, id)!, 'Rename').click();
+        const input = card(t.host, id)!.querySelector<HTMLInputElement>('input')!;
+        input.value = 'Support & resistance';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        expect(methodsOf(t.ctx).nameOf(id)).toBe('Support & resistance');
+        expect(card(t.host, id)!.textContent).toContain('Support & resistance');
+    });
+
+    it('deleting asks twice, then moves its trades to No method', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        closeOne(t.engine, 'tp', id);
+        button(card(t.host, id)!, 'Delete method').click();
+        expect(methodsOf(t.ctx).methods).toHaveLength(1); // the first click only asks
+        button(card(t.host, id)!, 'Click again: its trades move to No method').click();
+        expect(methodsOf(t.ctx).methods).toHaveLength(0);
+        expect(t.engine.history[0]!.methodId).toBeUndefined();
+        expect(card(t.host, 'none')!.textContent).toContain('1 trade');
+    });
+
+    it('an order placed while a method is active belongs to it, and the Order tab names it', async () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        t.view.chooseMethod(id);
+        expect(t.host.querySelector('.vela-sim-method-pick')!.textContent).toContain('S&R');
+        await t.view.openDraft('long');
+        t.view.placeDraft();
+        expect(t.engine.openTrades[0]!.methodId).toBe(id);
+        t.view.chooseMethod(null);
+        await t.view.openDraft('long');
+        t.view.placeDraft();
+        expect(t.engine.openTrades[1]!.methodId).toBeUndefined();
+    });
+
+    it('moving a closed trade to another method updates both cards', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        addMethod(t.host, 'Breakout');
+        const [sr, bo] = methodsOf(t.ctx).methods;
+        closeOne(t.engine, 'tp', sr!.id);
+        t.view.moveToMethod(t.engine.history[0]!.id, bo!.id);
+        expect(card(t.host, sr!.id)!.textContent).toContain('0 trades');
+        expect(card(t.host, sr!.id)!.textContent).toContain('0.00R');
+        expect(card(t.host, bo!.id)!.textContent).toContain('1 trade');
+    });
+
+    it('Continue makes the method active and opens the Order tab', async () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        button(card(t.host, id)!, 'Continue').click();
+        await flush();
+        expect(methodsOf(t.ctx).activeId).toBe(id);
+        expect(card(t.host, id)!.getAttribute('aria-current')).toBe('true');
+    });
+});
+
+describe('continuing a method where it left off', () => {
+    /** The setup's fake replay and context gain what Continue drives: start/stop and the market setters. */
+    function withContinue() {
+        const t = setup();
+        const replay = (t.ctx as unknown as { replay: { state: { active: boolean; cursorTime: number | null }; start?: unknown; stop?: unknown } }).replay;
+        const calls: string[] = [];
+        replay.start = vi.fn(async ({ from }: { from: number }) => {
+            calls.push(`start:${from}`);
+            replay.state.active = true;
+            replay.state.cursorTime = from;
+        });
+        replay.stop = vi.fn(() => {
+            calls.push('stop');
+            replay.state.active = false;
+            replay.state.cursorTime = null;
+        });
+        const market = t.chart.market as { symbol: string; timeframe: string };
+        const ctx = t.ctx as unknown as { setSymbol: (s: string) => void; setTimeframe: (tf: string) => void };
+        ctx.setSymbol = (s) => {
+            calls.push(`symbol:${s}`);
+            market.symbol = s;
+            setTimeout(() => t.emitChart('load:end', { symbol: market.symbol, timeframe: market.timeframe, bars: 10 }), 0);
+        };
+        ctx.setTimeframe = (tf) => {
+            calls.push(`tf:${tf}`);
+            market.timeframe = tf;
+            setTimeout(() => t.emitChart('load:end', { symbol: market.symbol, timeframe: market.timeframe, bars: 10 }), 0);
+        };
+        const book = methodsOf(t.ctx);
+        const r = book.add('S&R', 1);
+        if (!r.ok) throw new Error('add');
+        return { ...t, replay, calls, book, id: r.method.id, market };
+    }
+    const settle = async (): Promise<void> => {
+        for (let i = 0; i < 5; i += 1) await flush();
+    };
+
+    it('switches to the saved symbol and timeframe, then restarts the replay at the saved bar', async () => {
+        const c = withContinue();
+        c.book.recordSession(c.id, { symbol: 'binance:ETHUSDT', timeframe: '240', cursorTime: 5 * HOUR });
+        await c.view.continueMethod(c.id);
+        await settle();
+        expect(c.calls).toEqual(['stop', 'symbol:binance:ETHUSDT', 'tf:240', `start:${5 * HOUR}`]);
+        expect(c.book.activeId).toBe(c.id);
+        expect(c.market).toEqual({ symbol: 'binance:ETHUSDT', timeframe: '240' });
+    });
+
+    it('a method with no session only becomes active', async () => {
+        const c = withContinue();
+        await c.view.continueMethod(c.id);
+        await settle();
+        expect(c.calls).toEqual([]);
+        expect(c.book.activeId).toBe(c.id);
+    });
+
+    it('does not switch what the chart already shows', async () => {
+        const c = withContinue();
+        c.replay.state.active = false;
+        c.book.recordSession(c.id, { symbol: 'BTCUSDT', timeframe: '60', cursorTime: 3 * HOUR });
+        await c.view.continueMethod(c.id);
+        await settle();
+        expect(c.calls).toEqual([`start:${3 * HOUR}`]);
+    });
+
+    it('a symbol no source serves today: the method still becomes active, a toast explains, no replay starts', async () => {
+        const c = withContinue();
+        (c.chart.data as { resolve: (s: string) => unknown }).resolve = () => null;
+        c.book.recordSession(c.id, { symbol: 'gone:XYZ', timeframe: '60', cursorTime: 3 * HOUR });
+        await c.view.continueMethod(c.id);
+        await settle();
+        expect(c.book.activeId).toBe(c.id);
+        expect(c.calls.filter((x) => x.startsWith('start') || x.startsWith('symbol'))).toEqual([]);
+        expect(c.toasts.some(([m, kind]) => m === 'XYZ cannot be opened right now' && kind === 'error')).toBe(true);
+    });
+
+    it('a replay that refuses to start is reported, and the method stays active', async () => {
+        const c = withContinue();
+        c.replay.start = vi.fn(async () => {
+            throw new Error('no bars');
+        });
+        c.replay.state.active = false;
+        c.book.recordSession(c.id, { symbol: 'BTCUSDT', timeframe: '60', cursorTime: 3 * HOUR });
+        await c.view.continueMethod(c.id);
+        await settle();
+        expect(c.book.activeId).toBe(c.id);
+        expect(c.toasts.some(([m, kind]) => m.startsWith('Could not resume the replay at') && kind === 'error')).toBe(true);
+    });
+
+    it('replay steps record the active method\'s session; with no active method nothing is recorded', () => {
+        const c = withContinue();
+        c.emitReplay('replay:step', { cursorTime: bars[19]!.time, remaining: 3 });
+        expect(c.book.methods[0]!.session).toBeUndefined();
+        c.view.chooseMethod(c.id);
+        c.emitReplay('replay:start', { cursorTime: bars[19]!.time, remaining: 3 }); // a replay records into the method it started for
+        c.emitReplay('replay:step', { cursorTime: bars[19]!.time, remaining: 3 });
+        expect(c.book.methods[0]!.session).toEqual({ symbol: 'BTCUSDT', timeframe: '60', cursorTime: bars[19]!.time });
+    });
+
+    it('placing an order records where the method stands', async () => {
+        const c = withContinue();
+        c.view.chooseMethod(c.id);
+        await c.view.openDraft('long');
+        c.view.placeDraft();
+        expect(c.book.methods[0]!.session?.cursorTime).toBe(bars[19]!.time);
+    });
+});
+
+describe('a losing method card', () => {
+    it('writes a loss with a true minus sign, as the Stats tab does', () => {
+        const t = setup();
+        const r = methodsOf(t.ctx).add('S&R', 1);
+        if (!r.ok) throw new Error('add');
+        const e = t.engine;
+        e.place({ symbol: 'BTCUSDT', timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, methodId: r.method.id });
+        e.onBar('BTCUSDT', '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
+        expect(t.host.querySelector(`.vela-sim-method-card[data-method="${r.method.id}"]`)!.textContent).toContain('\u22121.00R');
+    });
+});
+
+describe('the panel fits its tabs', () => {
+    it('opens wide enough for all five tabs, and never narrower than they need without their counts', async () => {
+        const { installTradingSimulator } = await import('../src/widget/trading-sim/sim-panel');
+        const { sidePanels } = await import('../src/widget/contributions');
+        installTradingSimulator();
+        const panel = sidePanels().find((d) => d.id === 'vela.tradingSim')!;
+        // Measured in Chrome: Methods, Order, Positions, History and Stats need about 330px with their counts.
+        expect(panel.width).toBeGreaterThanOrEqual(380);
+        expect(panel.minWidth).toBeGreaterThanOrEqual(340);
+    });
+});
+
+describe('after review: continuing safely', () => {
+    function withTwoMethods() {
+        const t = setup();
+        const replay = (t.ctx as unknown as { replay: { state: { active: boolean; cursorTime: number | null }; start?: unknown; stop?: unknown } }).replay;
+        const calls: string[] = [];
+        replay.start = vi.fn(async ({ from }: { from: number }) => {
+            calls.push(`start:${from}`);
+            replay.state.active = true;
+            replay.state.cursorTime = from;
+        });
+        replay.stop = vi.fn(() => {
+            calls.push('stop');
+            replay.state.active = false;
+            replay.state.cursorTime = null;
+        });
+        const ctx = t.ctx as unknown as { setSymbol: (s: string) => void; setTimeframe: (tf: string) => void };
+        ctx.setSymbol = (sym) => void calls.push(`symbol:${sym}`); // the market never finishes loading unless a test says so
+        ctx.setTimeframe = (tf) => void calls.push(`tf:${tf}`);
+        const book = methodsOf(t.ctx);
+        const a = book.add('S&R', 1);
+        const b = book.add('Breakout', 1);
+        if (!a.ok || !b.ok) throw new Error('add');
+        return { ...t, replay, calls, book, A: a.method.id, B: b.method.id };
+    }
+    const sessionOf = (book: MethodBook, id: string) => book.methods.find((m) => m.id === id)!.session;
+    afterEach(() => vi.useRealTimers());
+
+    it('Continue on a symbol that cannot be opened leaves the running replay alone, and its steps do not overwrite that method\'s session', async () => {
+        const c = withTwoMethods();
+        c.view.chooseMethod(c.A);
+        c.emitReplay('replay:start', { cursorTime: bars[19]!.time, remaining: 3 });
+        const gone = { symbol: 'gone:XYZ', timeframe: '60', cursorTime: 5 * HOUR };
+        c.book.recordSession(c.B, gone);
+        (c.chart.data as { resolve: (s: string) => unknown }).resolve = (sym: string) => (sym.startsWith('gone:') ? null : { provider: 'p', ticker: sym });
+        await c.view.continueMethod(c.B);
+        expect(c.calls).toEqual([]); // no stop: the open trades of the running replay survive
+        c.emitReplay('replay:step', { cursorTime: bars[19]!.time, remaining: 2 });
+        expect(sessionOf(c.book, c.B)).toEqual(gone);
+    });
+
+    it('switching the active method mid-replay records nothing into it until it trades', async () => {
+        const c = withTwoMethods();
+        c.view.chooseMethod(c.A);
+        c.emitReplay('replay:start', { cursorTime: bars[19]!.time, remaining: 3 });
+        c.view.chooseMethod(c.B);
+        c.emitReplay('replay:step', { cursorTime: bars[19]!.time, remaining: 2 });
+        expect(sessionOf(c.book, c.B)).toBeUndefined();
+        await c.view.openDraft('long');
+        c.view.placeDraft();
+        expect(sessionOf(c.book, c.B)?.cursorTime).toBe(bars[19]!.time);
+    });
+
+    it('a second Continue cancels a first that is still waiting for its market: no late error, no late replay', async () => {
+        const c = withTwoMethods();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        c.book.recordSession(c.A, { symbol: 'binance:ETHUSDT', timeframe: '240', cursorTime: 5 * HOUR });
+        const first = c.view.continueMethod(c.A);
+        await c.view.continueMethod(c.B); // Breakout has no session: it only becomes active
+        (c.chart.market as { symbol: string; timeframe: string }).symbol = 'binance:ETHUSDT';
+        (c.chart.market as { symbol: string; timeframe: string }).timeframe = '240';
+        c.emitChart('load:end', { symbol: 'binance:ETHUSDT', timeframe: '240', bars: 10 });
+        await vi.advanceTimersByTimeAsync(16_000);
+        await first;
+        expect(c.calls.some((x) => x.startsWith('start'))).toBe(false);
+        expect(c.toasts.filter(([, kind]) => kind === 'error')).toEqual([]);
+        expect(c.book.activeId).toBe(c.B);
+        expect(sessionOf(c.book, c.B)).toBeUndefined();
+    });
+
+    it('closing the panel while Continue waits leaves nothing behind', async () => {
+        const c = withTwoMethods();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        c.book.recordSession(c.A, { symbol: 'binance:ETHUSDT', timeframe: '240', cursorTime: 5 * HOUR });
+        const waiting = c.view.continueMethod(c.A);
+        c.view.destroy();
+        await vi.advanceTimersByTimeAsync(16_000);
+        await waiting;
+        expect(c.calls.some((x) => x.startsWith('start'))).toBe(false);
+        expect(c.toasts.filter(([, kind]) => kind === 'error')).toEqual([]);
+    });
+
+    it('a replay that quietly declines to start is reported', async () => {
+        const c = withTwoMethods();
+        c.replay.start = vi.fn(async () => {}); // the real API resolves without starting when no bar fits
+        c.replay.state.active = false;
+        c.book.recordSession(c.A, { symbol: 'BTCUSDT', timeframe: '60', cursorTime: 3 * HOUR });
+        await c.view.continueMethod(c.A);
+        expect(c.toasts.some(([m, kind]) => m.startsWith('Could not resume the replay at') && kind === 'error')).toBe(true);
+    });
+
+    it('Continue on the method already replaying at its last bar keeps the replay and its open trades', async () => {
+        const c = withTwoMethods();
+        c.view.chooseMethod(c.A);
+        c.emitReplay('replay:start', { cursorTime: bars[19]!.time, remaining: 3 });
+        await c.view.openDraft('long');
+        c.view.placeDraft();
+        expect(c.engine.openTrades).toHaveLength(1);
+        await c.view.continueMethod(c.A);
+        expect(c.calls).toEqual([]);
+        expect(c.engine.openTrades).toHaveLength(1);
+    });
+
+    it('typing a new name survives the replay redrawing the cards', () => {
+        const c = withTwoMethods();
+        const card = (): HTMLElement => c.host.querySelector<HTMLElement>(`.vela-sim-method-card[data-method="${c.A}"]`)!;
+        [...card().querySelectorAll('button')].find((b) => b.textContent === 'Rename')!.click();
+        const input = card().querySelector<HTMLInputElement>('input')!;
+        input.focus();
+        input.value = 'Support & res';
+        c.view.chooseMethod(c.A);
+        c.emitReplay('replay:start', { cursorTime: bars[19]!.time, remaining: 3 });
+        c.emitReplay('replay:step', { cursorTime: bars[19]!.time + HOUR, remaining: 2 });
+        const now = card().querySelector<HTMLInputElement>('input')!;
+        expect(now).toBe(input);
+        expect(now.value).toBe('Support & res');
+    });
+});
+
+describe('filtering the history', () => {
+    /** One closed trade of `symbol` under `methodId`, run through the real engine. */
+    function closeOn(engine: SimulationEngine, symbol: string, methodId?: string): void {
+        engine.place({ symbol, timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, ...(methodId ? { methodId } : {}) });
+        engine.onBar(symbol, '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
+    }
+    const shownTrades = (host: HTMLElement): number => host.querySelectorAll('.vela-sim-page .vela-sim-trade[data-trade]').length;
+    const openHistory = (host: HTMLElement): void => {
+        [...host.querySelectorAll<HTMLElement>('.vela-sim-tabs [role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
+    };
+
+    function filled() {
+        const t = setup();
+        const book = methodsOf(t.ctx);
+        const r = book.add('S&R', 1, 'm_sr');
+        if (!r.ok) throw new Error('add');
+        closeOn(t.engine, 'binance:BTCUSDT', 'm_sr');
+        closeOn(t.engine, 'binance:ETHUSDT', 'm_sr');
+        closeOn(t.engine, 'binance:BTCUSDT');
+        openHistory(t.host);
+        return t;
+    }
+
+    it('offers a symbol filter and, with methods, a method filter', () => {
+        const t = filled();
+        const row = t.host.querySelector('.vela-sim-history-filters')!;
+        expect(row.querySelector('[aria-label="Symbol"]')).not.toBeNull();
+        expect(row.querySelector('[aria-label="Method"]')).not.toBeNull();
+        expect(shownTrades(t.host)).toBe(3);
+    });
+
+    it('shows only the trades of the picked symbol', () => {
+        const t = filled();
+        t.view.setHistoryFilter({ symbol: 'binance:ETHUSDT' });
+        expect(shownTrades(t.host)).toBe(1);
+    });
+
+    it('shows only the trades of the picked method, and both filters combine', () => {
+        const t = filled();
+        t.view.setHistoryFilter({ method: 'm_sr' });
+        expect(shownTrades(t.host)).toBe(2);
+        t.view.setHistoryFilter({ symbol: 'binance:BTCUSDT', method: NO_METHOD });
+        expect(shownTrades(t.host)).toBe(1);
+    });
+
+    it('says so when nothing matches', () => {
+        const t = filled();
+        t.view.setHistoryFilter({ symbol: 'binance:ETHUSDT', method: NO_METHOD });
+        expect(shownTrades(t.host)).toBe(0);
+        expect(t.host.querySelector('.vela-sim-page')!.ownerDocument.body.textContent).toContain('No trades match these filters.');
+    });
+
+    it('falls back to all symbols when the picked one has no trades left', () => {
+        const t = filled();
+        t.view.setHistoryFilter({ symbol: 'binance:ETHUSDT' });
+        const eth = t.engine.history.find((x) => x.symbol === 'binance:ETHUSDT')!;
+        t.engine.removeFromHistory(eth.id);
+        expect(shownTrades(t.host)).toBe(2);
+    });
+
+    it('filters only what is shown: the backup still exports every trade', async () => {
+        const downloads: Download[] = [];
+        const t = setup({ downloads });
+        closeOn(t.engine, 'binance:BTCUSDT');
+        closeOn(t.engine, 'binance:ETHUSDT');
+        openHistory(t.host);
+        t.view.setHistoryFilter({ symbol: 'binance:ETHUSDT' });
+        await t.view.exportBackup();
+        expect(JSON.parse(downloads[0]!.text).trades).toHaveLength(2);
+    });
+
+    it('has no method filter without methods', () => {
+        const t = setup();
+        closeOn(t.engine, 'binance:BTCUSDT');
+        openHistory(t.host);
+        expect(t.host.querySelector('.vela-sim-history-filters [aria-label="Method"]')).toBeNull();
+    });
+});
+
+describe('filtering the history: one market written two ways', () => {
+    it('offers BTCUSDT once and shows every trade of it', () => {
+        const t = setup();
+        (t.chart.data as unknown as { canonicalSymbol: (s: string) => string }).canonicalSymbol = (s) => `BINANCE:${s.replace(/^[^:]*:/, '')}`;
+        for (const symbol of ['binance:BTCUSDT', 'BTCUSDT', 'binance:ETHUSDT']) { // ETH proves the filter is really on
+            t.engine.place({ symbol, timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01 });
+            t.engine.onBar(symbol, '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
+        }
+        [...t.host.querySelectorAll<HTMLElement>('.vela-sim-tabs [role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
+        t.view.setHistoryFilter({ symbol: 'BINANCE:BTCUSDT' });
+        expect(t.host.querySelectorAll('.vela-sim-page .vela-sim-trade[data-trade]').length).toBe(2);
     });
 });

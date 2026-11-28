@@ -17,9 +17,11 @@ import { createBadge } from '@luxalgo/vela-ui/badge';
 import { createInput } from '@luxalgo/vela-ui/input';
 import type { SimTrade } from './sim-engine';
 import { computeStats } from './sim-stats';
-import { buildStatsModel, PER_TRADE_BARS, type StatsModel } from './sim-stats-model';
+import { buildStatsModel, PER_TRADE_BARS, signedR, type StatsModel } from './sim-stats-model';
 import type { PipSizes } from './pip-sizes';
 import { parsePositiveNumber } from './parse-number';
+import { tradesOfMethod, type MethodBook } from './methods';
+import { METHOD_TEXT, NO_METHOD } from './method-cards';
 
 const TEXT = {
     scope: msg('widget.sim.scope', 'Statistics for'),
@@ -110,15 +112,19 @@ const CSS = css`@layer vela.chrome {
 
 }`;
 
-/** `+2.00R`, `−1.00R`, `0.00R` — a true minus sign, so a loss never reads as a hyphen. */
-function signedR(fmt: WidgetContext['i18n']['format'], v: number, decimals = 2): string {
-    const sign = v > 1e-9 ? '+' : v < -1e-9 ? '−' : '';
-    return `${sign}${fmt.price(Math.abs(v), { decimals })}R`;
-}
+
+/** Which trades the Stats tab reads: `'all'`, a method's id, or {@link NO_METHOD}. */
+export type MethodFilter = string;
 
 export class SimStatsView {
     readonly el: HTMLElement;
     private scope: 'symbol' | 'all' = 'symbol';
+    private book: MethodBook | null = null;
+    /** The panel's suggestion (the active method) until the user picks a method here. */
+    private follow: MethodFilter = 'all';
+    private picked: MethodFilter | null = null;
+    private methodRow!: HTMLElement;
+    private methodSig = '';
     private trades: readonly SimTrade[] = [];
     private symbol = '';
     private scopeLabel!: HTMLElement;
@@ -157,6 +163,8 @@ export class SimStatsView {
         this.builtLocale = tr.locale;
         const div = (className: string): HTMLElement => Object.assign(doc.createElement('div'), { className });
 
+        this.methodRow = div('vela-sim-scope vela-sim-method-filter');
+        this.methodSig = '';
         const scopeRow = div('vela-sim-scope');
         this.scopeLabel = doc.createElement('span');
         this.scopeSelect = createSelect({
@@ -222,7 +230,7 @@ export class SimStatsView {
         };
 
         this.body.append(this.hero.el, splitWrap, kpis, this.cards.equity.el, this.cards.bars.el, this.cards.dd.el, this.cards.ratios.el, this.cards.pip.el);
-        this.el.replaceChildren(scopeRow, this.empty.el, this.body);
+        this.el.replaceChildren(this.methodRow, scopeRow, this.empty.el, this.body);
     }
 
     private teardown(): void {
@@ -244,10 +252,48 @@ export class SimStatsView {
         this.paint();
     }
 
-    render(trades: readonly SimTrade[], symbol: string): void {
+    /** `methods` adds the method filter; it follows `methods.follow` (the active method) until the user picks one. */
+    render(trades: readonly SimTrade[], symbol: string, methods?: { book: MethodBook; follow: MethodFilter }): void {
         this.trades = trades;
         this.symbol = symbol;
+        this.book = methods?.book ?? null;
+        this.follow = methods?.follow ?? 'all';
         this.paint();
+    }
+
+    /** Show one method's trades (`'all'`, a method id, or "No method"); it sticks over the active method. */
+    setMethodFilter(filter: MethodFilter): void {
+        this.picked = filter;
+        this.paint();
+    }
+
+    /** The filter in force: the user's pick, else the panel's, falling back to all when its method is gone. */
+    private methodFilter(): MethodFilter {
+        const f = this.picked ?? this.follow;
+        return f === 'all' || f === NO_METHOD || this.book?.has(f) ? f : 'all';
+    }
+
+    private paintMethodRow(filter: MethodFilter): void {
+        const tr = this.ctx.i18n;
+        const methods = this.book?.methods ?? [];
+        const sig = JSON.stringify([methods.map((m) => [m.id, m.name]), filter, tr.locale]);
+        if (sig === this.methodSig) return;
+        this.methodSig = sig;
+        this.methodRow.hidden = methods.length === 0;
+        if (this.methodRow.hidden) {
+            this.methodRow.replaceChildren();
+            return;
+        }
+        const label = Object.assign(this.ctx.host.ownerDocument.createElement('span'), { textContent: tr.t(METHOD_TEXT.method) });
+        const select = createSelect({
+            options: [{ value: 'all', label: tr.t(METHOD_TEXT.allMethods) }, ...methods.map((m) => ({ value: m.id, label: m.name })), { value: NO_METHOD, label: tr.t(METHOD_TEXT.noMethod) }],
+            value: filter,
+            size: 'sm',
+            list: { host: this.ctx.host },
+            onValueChange: (v) => this.setMethodFilter(v),
+        });
+        select.el.setAttribute('aria-label', tr.t(METHOD_TEXT.method));
+        this.methodRow.replaceChildren(label, select.el);
     }
 
     private paint(): void {
@@ -258,7 +304,10 @@ export class SimStatsView {
             this.scopeSelect.setValue(this.scope);
         }
         this.scopeLabel.textContent = tr.t(TEXT.scope);
-        const scoped = this.scope === 'all' ? this.trades : this.trades.filter((t) => t.symbol === this.symbol);
+        const filter = this.methodFilter();
+        this.paintMethodRow(filter);
+        const ofMethod = !this.book || filter === 'all' ? this.trades : tradesOfMethod(this.trades, filter === NO_METHOD ? null : filter, this.book);
+        const scoped = this.scope === 'all' ? ofMethod : ofMethod.filter((t) => t.symbol === this.symbol);
         const m = buildStatsModel(computeStats(scoped, { pipOf: (t) => this.pips.pipOf(t) }));
 
         this.empty.el.hidden = !m.empty;
