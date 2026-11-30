@@ -6,6 +6,15 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Liquidity POI Score (beta).** A new overlay maps resting liquidity (equal highs and lows,
+  swing highs and lows, the previous day's and week's highs and lows), tells a sweep from a
+  break, and marks the order blocks a displacement leaves behind after a structure break. It
+  scores each one from 0 to 100 for confluence and shows those at or above a threshold, tier A
+  from 80. Hover a zone's label for its score card: the points of each factor, with a meter,
+  and where the zone stands. It reads only closed bars, so a zone never repaints, and it can
+  weigh in a higher timeframe's trend. It raises alerts when a tier A zone forms, when price
+  first taps a zone, and when major liquidity is swept. Its score weights are not calibrated
+  yet, hence the beta badge.
 - **Native indicator alerts.** A native indicator can raise an alert through its context
   (`ctx.alert`), announced like a script's: the `alert` event on the chart and on the handle.
   Alerts raised during a bar replay are dropped.

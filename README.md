@@ -111,7 +111,7 @@ providers, to `window.Vela`.
 
 Vela™ ships **70+** built-in studies — moving averages, bands and channels, momentum
 oscillators, trend and volatility measures, volume studies, and price-anchored
-overlays such as VWAP, SuperTrend, Pivot Points, and Smart Money Concepts. They compute from the chart's
+overlays such as VWAP, SuperTrend, Pivot Points, Smart Money Concepts, and Liquidity POI Score. They compute from the chart's
 own bars (no scripting engine), and each one gets a legend row, a settings dialog,
 and persistence across reloads. Volume and the visible-range volume profile sit
 alongside them.
