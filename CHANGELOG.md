@@ -6,6 +6,12 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Smart Money Concepts.** A new overlay study marks market structure on two scales: breaks of
+  structure (BOS) and changes of character (CHoCH) on the short-term swings (dashed) and the
+  major swings (solid), each filterable, plus the strong and weak ends of the current swing
+  range. It shades the latest internal order blocks until price trades through them (by wick or
+  by close) and marks equal highs and lows. Swing order blocks, fair value gaps, premium and
+  discount zones, and HH/HL/LH/LL swing labels can be turned on in its settings.
 - **Backtest by method.** The trade simulator groups your trades by trading method, such as
   S&R or Breakout. The new **Methods** tab shows a card per method with its trades, win rate,
   and net result, and where its last replay stood. **Continue** on a card switches the chart back
