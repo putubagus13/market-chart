@@ -60,12 +60,19 @@ export class LabelTooltip {
     private show(text: string, x: number, y: number): void {
         const doc = this.plot.ownerDocument;
         const tip = doc.createElement('div');
-        tip.textContent = text;
         tip.style.cssText =
             'position:absolute;z-index:var(--vela-z-tooltip);pointer-events:none;' +
             'background:var(--vela-bg);border:1px solid var(--vela-border);color:var(--vela-fg);' +
             'border-radius:var(--vela-radius-md);padding:4px 9px;box-shadow:var(--vela-shadow);' +
             'font:var(--vela-font-size-md) var(--vela-font);max-width:260px;';
+        if (text.includes('\t')) {
+            tip.style.padding = '8px 10px';
+            fillTable(tip, text);
+        } else {
+            // A `\n` in the tooltip starts a new line, as it does in the script that wrote it.
+            tip.style.whiteSpace = 'pre-line';
+            tip.textContent = text;
+        }
         applyChromeTokens(tip, this.deps.theme());
         this.plot.appendChild(tip);
         // Below-right of the cursor, clamped so the tip never spills out of the plot.
@@ -85,4 +92,74 @@ export class LabelTooltip {
         this.tip = null;
         this.current = null;
     }
+}
+
+/** A `n/max` score: the share it fills, 0–1. */
+function meterShare(value: string): number | null {
+    const m = /^\s*(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(value);
+    if (!m) return null;
+    const max = Number(m[2]);
+    return max > 0 ? Math.max(0, Math.min(1, Number(m[1]) / max)) : null;
+}
+
+/**
+ * Lay out a tooltip written as a small table: each `label<TAB>value` line is a row (the label
+ * muted on the left, the value right-aligned), a value reading `n/max` gets a meter and dims at
+ * zero, a blank line is a divider, and the first line is the title.
+ */
+function fillTable(tip: HTMLElement, text: string): void {
+    const doc = tip.ownerDocument;
+    const lines = text.split('\n');
+    const meters = lines.some((l) => l.includes('\t') && meterShare(l.slice(l.indexOf('\t') + 1)) !== null);
+    tip.style.minWidth = meters ? '200px' : '';
+    lines.forEach((line, i) => {
+        if (line.trim() === '') {
+            const hr = doc.createElement('div');
+            hr.dataset.tipDivider = '';
+            hr.style.cssText = 'height:1px;background:var(--vela-border-soft);margin:6px 0;';
+            tip.appendChild(hr);
+            return;
+        }
+        const tab = line.indexOf('\t');
+        if (tab < 0) {
+            const el = doc.createElement('div');
+            el.textContent = line;
+            if (i === 0) {
+                el.dataset.tipTitle = '';
+                el.style.cssText = 'font-weight:600;color:var(--vela-fg-bright);';
+            } else {
+                el.dataset.tipText = '';
+                el.style.cssText = 'color:var(--vela-fg-muted);font-size:var(--vela-font-size-sm);';
+            }
+            tip.appendChild(el);
+            return;
+        }
+        const value = line.slice(tab + 1);
+        const share = meterShare(value);
+        const row = doc.createElement('div');
+        row.dataset.tipRow = '';
+        row.style.cssText = `display:grid;grid-template-columns:minmax(0,1fr) auto${meters ? ' 44px' : ''};column-gap:10px;align-items:center;line-height:1.55;`;
+        if (share === 0) row.style.opacity = '0.45';
+        const label = doc.createElement('span');
+        label.dataset.tipLabel = '';
+        label.textContent = line.slice(0, tab);
+        label.style.cssText = 'color:var(--vela-fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const val = doc.createElement('span');
+        val.dataset.tipValue = '';
+        val.textContent = value;
+        val.style.cssText = 'text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;';
+        row.append(label, val);
+        if (meters) {
+            const track = doc.createElement('span');
+            if (share !== null) {
+                track.dataset.tipMeter = '';
+                track.style.cssText = 'display:block;height:4px;border-radius:2px;background:var(--vela-border-soft);overflow:hidden;';
+                const fill = doc.createElement('span');
+                fill.style.cssText = `display:block;height:100%;width:${Math.round(share * 100)}%;background:var(--vela-accent);border-radius:2px;`;
+                track.appendChild(fill);
+            }
+            row.appendChild(track);
+        }
+        tip.appendChild(row);
+    });
 }

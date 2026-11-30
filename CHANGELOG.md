@@ -66,6 +66,12 @@ All notable changes to Vela, newest first.
   B, C, so each count begins where the move starts. Counts saved before this change open
   with a 0 point added in front of their first wave, so they still read correctly.
 
+### Fixed
+
+- **Multi-line label tooltips.** A label tooltip with line breaks shows one line per break, instead
+  of running them together. Lines written as a label, a tab, then a value line up as a table,
+  and a value such as `7/10` gets a small meter.
+
 ## [0.10.15]
 
 ### Added
