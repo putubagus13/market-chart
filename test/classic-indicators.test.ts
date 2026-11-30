@@ -197,6 +197,7 @@ describe('classic catalog registration', () => {
             ppo: 'PPO',
             pvo: 'PVO',
             'pivot-points': 'Pivots',
+            smc: 'SMC',
             'positive-volume-index': 'Positive Volume Index',
             'price-volume-trend': 'PVT',
             'rate-of-change': 'ROC',
@@ -1145,5 +1146,56 @@ describe('classic studies checked against their definitions', () => {
         expect(emissions.length).toBe(prevCount + 1);
         inst.stop();
         expect(unsubscribed).toBe(true);
+    });
+});
+
+describe('classic drawings', () => {
+    /** A throwaway entry that draws one line, one box and one label. */
+    const drawingSpec: ClassicIndicatorSpec = {
+        type: 'test-drawings',
+        title: 'Test drawings',
+        overlay: true,
+        inputs: [],
+        compute: () => ({
+            plots: [],
+            lines: [{ key: 'l', xloc: 'bar_time', x1: 1, y1: 10, x2: 2, y2: 10, extend: 'none', color: '#ff0000', invisible: false, width: 1, style: 'solid', arrowLeft: false, arrowRight: false }],
+            boxes: [{ key: 'b', xloc: 'bar_time', left: 1, top: 12, right: 3, bottom: 8, extend: 'right', bgColor: '#00ff0033', borderColor: undefined, borderWidth: 0, borderStyle: 'solid', textSize: 'auto', hAlign: 'center', vAlign: 'center', wrap: false, fontFamily: 'default', bold: false, italic: false }],
+            labels: [{ key: 't', xloc: 'bar_time', x: 2, y: 10, yloc: 'price', text: 'BOS', style: 'label_down', size: 'small', textAlign: 'center', fontFamily: 'default' }],
+        }),
+    };
+
+    function run(id: string): NativeIndicatorOutput[] {
+        const emissions: NativeIndicatorOutput[] = [];
+        const bars = Array.from({ length: 5 }, (_, i) => bar(100 + i, i));
+        const ctx: NativeIndicatorContext = {
+            id,
+            symbol: 'BTCUSDT',
+            timeframe: '60',
+            live: false,
+            bars: () => bars,
+            data: { canonicalSymbol: (s: string) => s } as NativeIndicatorContext['data'],
+            fetchSeries: async () => bars,
+            subscribeSeries: () => () => {},
+            emit: (o) => emissions.push(o),
+            pushData: () => {},
+            setStatus: () => {},
+        };
+        classicDescriptor(drawingSpec).create().start(ctx, {});
+        return emissions;
+    }
+
+    it('passes lines, boxes and labels through with stable ids', async () => {
+        const first = run('d1');
+        await new Promise((r) => setTimeout(r, 0));
+        const out = first[first.length - 1]!;
+        expect(out.lines?.[0]).toMatchObject({ x1: 1, x2: 2, y1: 10, paneId: '' });
+        expect(out.boxes?.[0]).toMatchObject({ top: 12, bottom: 8, extend: 'right', paneId: '' });
+        expect(out.labels?.[0]).toMatchObject({ text: 'BOS', style: 'label_down', paneId: '' });
+        for (const d of [out.lines![0]!, out.boxes![0]!, out.labels![0]!]) expect(d.id).not.toBe('');
+        const again = run('d1');
+        await new Promise((r) => setTimeout(r, 0));
+        const out2 = again[again.length - 1]!;
+        expect([out2.lines![0]!.id, out2.boxes![0]!.id, out2.labels![0]!.id]).toEqual([out.lines![0]!.id, out.boxes![0]!.id, out.labels![0]!.id]);
+        expect(new Set([out.lines![0]!.id, out.boxes![0]!.id, out.labels![0]!.id]).size).toBe(3);
     });
 });

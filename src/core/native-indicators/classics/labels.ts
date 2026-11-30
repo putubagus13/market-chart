@@ -18,6 +18,11 @@ export const CLASSIC_INPUT_LABELS: InputLabels = {
         'Alligator Lines': msg('indicator.group.alligatorLines', 'Alligator Lines'),
         'Trigger Levels': msg('indicator.group.triggerLevels', 'Trigger Levels'),
         Oscillator: msg('indicator.group.oscillator', 'Oscillator'),
+        Structure: msg('indicator.group.structure', 'Structure'),
+        'Order Blocks': msg('indicator.group.orderBlocks', 'Order Blocks'),
+        'Fair Value Gaps': msg('indicator.group.fairValueGaps', 'Fair Value Gaps'),
+        'Equal Highs & Lows': msg('indicator.group.equalHighsLows', 'Equal Highs & Lows'),
+        Zones: msg('indicator.group.zones', 'Zones'),
     },
     options: {
         Close: msg('indicator.option.close', 'Close'),
@@ -54,5 +59,7 @@ export const CLASSIC_INPUT_LABELS: InputLabels = {
         'Single Color': msg('indicator.option.singleColor', 'Single Color'),
         'Normalized Oscillator (II%)': msg('indicator.option.normalizedOscillator', 'Normalized Oscillator (II%)'),
         'Cumulative Line': msg('indicator.option.cumulativeLine', 'Cumulative Line'),
+        All: msg('indicator.option.all', 'All'),
+        Wick: msg('indicator.option.wick', 'Wick'),
     },
 };

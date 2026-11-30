@@ -2,7 +2,7 @@ import type { OHLCV } from '../../model/ohlcv';
 import type { InputSchema, InputValue } from '../../model/inputs';
 import type { LineLikeKind, LineStyle, MarkerPoint, SeriesDisplay, SeriesPoint, SeriesSpec } from '../../model/series';
 import type { Fill, FillGradientStop, PriceLine } from '../../model/scene';
-import type { DrawingPolyline } from '../../model/drawings';
+import type { DrawingBox, DrawingLabel, DrawingLine, DrawingPolyline } from '../../model/drawings';
 import { stableSeriesId } from '../../model/identity';
 import type { Unsubscribe } from '../../util/types';
 import { timeframeToMs } from '../../../data/timeframe';
@@ -82,6 +82,10 @@ export interface ClassicOutput {
     markers?: MarkerPoint[];
     /** Free-form paths (e.g. a zigzag's pivot-to-pivot legs). */
     polylines?: Array<Omit<DrawingPolyline, 'id' | 'paneId'> & { key: string }>;
+    /** Segments, zones and text (e.g. market-structure breaks, order blocks, their labels). `key` is the identity. */
+    lines?: Array<Omit<DrawingLine, 'id' | 'paneId'> & { key: string }>;
+    boxes?: Array<Omit<DrawingBox, 'id' | 'paneId'> & { key: string }>;
+    labels?: Array<Omit<DrawingLabel, 'id' | 'paneId'> & { key: string }>;
 }
 
 /** One input of a catalog entry: an input schema whose title and tooltip may be messages. */
@@ -463,7 +467,16 @@ class ClassicIndicator implements NativeIndicator {
                 ...rest,
             };
         });
-        this.ctx.emit({ series, fills, priceLines, polylines });
+        // Lines, boxes and labels get the same stable identity as polylines: the key, then the order.
+        const drawings = <T extends { key: string }>(list: readonly T[] | undefined, kind: 'line' | 'box' | 'label') =>
+            (list ?? []).map((d, ordinal) => {
+                const { key, ...rest } = d;
+                return { id: stableSeriesId({ instanceId, kind, title: key, ordinal }), paneId: '', ...rest };
+            });
+        const lines = drawings(out.lines, 'line') as DrawingLine[];
+        const boxes = drawings(out.boxes, 'box') as DrawingBox[];
+        const labels = drawings(out.labels, 'label') as DrawingLabel[];
+        this.ctx.emit({ series, fills, priceLines, polylines, lines, boxes, labels });
     }
 }
 

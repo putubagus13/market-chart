@@ -9,6 +9,7 @@ import { volatilitySpecs } from './volatility';
 import { volumeSpecs } from './volume';
 import { overlaySpecs } from './overlays';
 import { correlationSpecs } from './correlation';
+import { smcSpecs } from './smc';
 
 /**
  * The classic indicator catalog — the standard technical-analysis studies every
@@ -25,6 +26,7 @@ export const classicSpecs: ClassicIndicatorSpec[] = [
     ...volumeSpecs,
     ...overlaySpecs,
     ...correlationSpecs,
+    ...smcSpecs,
 ];
 
 /** Register the classic indicator catalog (idempotent). Called by the composition root. */
