@@ -593,6 +593,36 @@ describe('chart.replay', () => {
         expect(live()).toEqual([true, false, true, false, true]);
     });
 
+    it("a native indicator's alert reaches the chart and its handle, but not from a replay", async () => {
+        const contexts: NativeIndicatorContext[] = [];
+        registerNativeIndicator({
+            type: 'replay-native', title: 'Replay native', paneHint: 'price', overlay: true,
+            inputsSchema: () => [], defaultInputs: () => ({}),
+            create: () => ({
+                start(ctx: NativeIndicatorContext) { contexts.push(ctx); ctx.emit({}); },
+                onBars() {}, onViewport() {}, setInputs() {}, suspend() {}, resume() {}, stop() {},
+            }),
+        });
+        const { chart, renderer } = make();
+        await chart.ready();
+        const handle = chart.addNativeIndicator('replay-native');
+        await flush();
+        const fired: Array<{ message: string; title?: string; time: number; indicator?: string }> = [];
+        const onHandle: string[] = [];
+        chart.on('alert', (a) => fired.push({ message: a.message, title: a.title, time: a.time, indicator: a.indicator }));
+        handle.on('alert', (a) => onHandle.push(a.message));
+
+        contexts[0]!.alert!({ title: 'Signal', message: 'POI tapped', time: 42 });
+        expect(fired).toEqual([{ message: 'POI tapped', title: 'Signal', time: 42, indicator: 'Replay native' }]);
+        expect(onHandle).toEqual(['POI tapped']);
+
+        await chart.replay.start({ from: renderer.bars[49]!.time });
+        await flush();
+        contexts[1]!.alert!({ message: 'from history', time: 43 });
+        contexts[0]!.alert!({ message: 'from a stopped context', time: 44 });
+        expect(fired).toHaveLength(1);
+    });
+
     it('chart-type data engines are rebuilt without live data and follow each revealed bar', async () => {
         const hosts: SeriesDataEngineHost[] = [];
         const onBars: number[] = [];

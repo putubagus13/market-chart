@@ -83,6 +83,12 @@ export interface NativeIndicatorContext {
     pushData(data: unknown): void;
     /** Set the indicator's legend status: `'loading'` (fetching), `'live'` (live-updating), `'idle'`. */
     setStatus(status: IndicatorStatus): void;
+    /**
+     * Raise an alert, announced like a script's: the chart's and the handle's `alert` event
+     * (which a shell turns into a toast and a bell entry). Dropped during a bar replay, whose
+     * bars are history, and once the context stops. Optional: a host may not route alerts.
+     */
+    alert?(alert: { message: string; title?: string; time: number }): void;
 }
 
 /**

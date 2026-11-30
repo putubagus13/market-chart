@@ -6,6 +6,9 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Native indicator alerts.** A native indicator can raise an alert through its context
+  (`ctx.alert`), announced like a script's: the `alert` event on the chart and on the handle.
+  Alerts raised during a bar replay are dropped.
 - **Smart Money Concepts.** A new overlay study marks market structure on two scales: breaks of
   structure (BOS) and changes of character (CHoCH) on the short-term swings (dashed) and the
   major swings (solid), each filterable, plus the strong and weak ends of the current swing

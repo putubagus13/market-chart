@@ -2602,6 +2602,7 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
             // One context per start: once the instance is stopped, nothing it left in flight
             // may reach the scene (a stopped market's payload, or a removed indicator's).
             let alive = true;
+            let nativeAlertSeq = 0;
             const secondaryUnsubs: Unsubscribe[] = [];
             native.revokeContext = () => {
                 alive = false;
@@ -2644,6 +2645,14 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
                 },
                 setStatus: (status) => {
                     if (alive && record.renderHandle && !record.hidden) this.renderer.setIndicatorStatus?.(record.renderHandle, status);
+                },
+                alert: ({ message, title, time }) => {
+                    // A replayed bar is history: announcing it would pass the past off as a live signal.
+                    if (!alive || this.replayQueue || this.replayCarrying) return;
+                    const alertId = `${id}:${++nativeAlertSeq}`;
+                    const indicator = record.options?.title ?? record.title;
+                    this.events.emit('alert', { id: alertId, message, ...(title != null ? { title } : {}), time, barIndex: this.bars.length - 1, indicator });
+                    handle.emit('alert', { id: alertId, message, title, time });
                 },
             };
             native.instance.start(ctx, record.inputValues);
