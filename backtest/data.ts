@@ -92,9 +92,19 @@ export async function loadSeries(
     const probePath = join(cacheDir, 'probe', `${symbol}_${period.from}_${period.to}.json`);
     let probe = readJson<{ futures: number | null; spot: number | null }>(probePath);
     if (!probe) {
-        const first = async (ticker: string): Promise<number | null> => (await call(ticker, 'D', period))[0]?.time ?? null;
+        // getBars fails soft ([]), so an empty answer is retried before it is believed (R3).
+        const first = async (ticker: string): Promise<number | null> => {
+            let bars = await call(ticker, 'D', period);
+            for (let i = 0; bars.length === 0 && i < RETRY_MS.length; i++) {
+                await sleep(RETRY_MS[i]!);
+                bars = await call(ticker, 'D', period);
+            }
+            return bars[0]?.time ?? null;
+        };
         probe = { futures: await first(`${symbol}.P`), spot: await first(symbol) };
-        writeJson(probePath, probe);
+        // A market can be absent (a spot-only coin); both absent means the network failed — ask again next run.
+        if (probe.futures !== null || probe.spot !== null) writeJson(probePath, probe);
+        else console.warn(`  ${symbol}: neither futures nor spot answered; not cached`);
     }
     const useSpot = opts.source
         ? opts.source === 'spot'

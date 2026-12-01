@@ -76,6 +76,24 @@ describe('backtest data', () => {
         expect(await loadSeries(throwing, 'ADAUSDT', 'W', PERIOD, dir, { offline: true, sleep: noSleep, now })).toEqual(s);
     });
 
+    it('retries a failed probe and never caches a probe where both markets failed', async () => {
+        const base = fakeSource({ 'DOTUSDT.P': T0, DOTUSDT: T0 });
+        let probes = 0;
+        const flaky: BarSource = {
+            async getBars(ticker, tf, range) {
+                if (ticker === 'DOTUSDT.P' && tf === 'D' && range.from === PERIOD.from && range.to === PERIOD.to && ++probes === 1) return [];
+                return base.getBars(ticker, tf, range);
+            },
+        };
+        expect((await loadSeries(flaky, 'DOTUSDT', '5', PERIOD, tmp(), { sleep: noSleep })).meta.source).toBe('futures');
+
+        const dir = tmp();
+        const down: BarSource = { getBars: async () => [] };
+        expect((await loadSeries(down, 'DOTUSDT', 'D', PERIOD, dir, { sleep: noSleep })).bars).toEqual([]);
+        // the network is back: the failed probe was not cached
+        expect((await loadSeries(base, 'DOTUSDT', 'D', PERIOD, dir, { sleep: noSleep })).meta.source).toBe('futures');
+    });
+
     it('caches each month and reads it back offline', async () => {
         const dir = tmp();
         const first = await loadSeries(fakeSource({ 'ETHUSDT.P': T0, ETHUSDT: T0 }), 'ETHUSDT', 'D', PERIOD, dir, { sleep: noSleep });

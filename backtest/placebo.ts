@@ -10,7 +10,7 @@ import type { SymbolInput, TradeRow, Variant } from './variants';
 
 /** Born-bar offset range, in bars. */
 const BORN_JITTER = 200;
-/** Price offset range, in ATRs at the real POI's birth. */
+/** Price offset range, in ATRs at the placebo's birth. */
 const PRICE_JITTER_ATR = 3;
 
 /** The engine's ATR: true range, a running mean for the first `len` bars, Wilder smoothing after. */
@@ -29,7 +29,8 @@ export function atrSeries(bars: readonly Bar[], len: number): number[] {
 const MAX_DRAWS = 100;
 
 /**
- * A random zone of the real setup's height and direction, born within ±200 bars and ±3 ATR of it (§5). A draw
+ * A random zone of the real setup's height and direction, born within ±200 bars of it and within ±3 ATR of the
+ * price at its own birth (§5). A draw
  * whose limit order would be marketable when placed (a bullish entry at or above the born bar's close) is
  * redrawn, as a real POI's never is; null when no valid draw is found.
  */
@@ -38,7 +39,9 @@ export function placeboSetup(real: Setup, bars: readonly Bar[], atr: readonly nu
     for (let draw = 0; draw < MAX_DRAWS; draw++) {
         const offset = Math.floor(rnd() * (2 * BORN_JITTER + 1)) - BORN_JITTER;
         const bornIndex = Math.min(Math.max(real.bornIndex + offset, 0), bars.length - 1);
-        const mid = real.bornClose + (rnd() * 2 - 1) * PRICE_JITTER_ATR * real.atr;
+        // Anchored to the placebo's own born bar: anchoring to the real POI's price put the zones in the path of
+        // the sweep before it and the pullback after it, which is no neutral control.
+        const mid = bars[bornIndex]!.close + (rnd() * 2 - 1) * PRICE_JITTER_ATR * atr[bornIndex]!;
         const s: Setup = {
             ...real,
             poi: { ...real.poi, top: mid + half, bottom: mid - half, bornBar: bornIndex, target: undefined },

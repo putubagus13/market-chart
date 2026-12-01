@@ -64,7 +64,8 @@ describe('placebo', () => {
             expect(p.poi.dir).toBe(real.poi.dir);
             expect(Math.abs(p.bornIndex - real.bornIndex)).toBeLessThanOrEqual(200);
             expect(p.poi.bornBar).toBe(p.bornIndex);
-            expect(Math.abs((p.poi.top + p.poi.bottom) / 2 - real.bornClose)).toBeLessThanOrEqual(3 * real.atr + 1e-9);
+            // anchored to its own born bar, not to the real POI's (spec §5, final-review ruling)
+            expect(Math.abs((p.poi.top + p.poi.bottom) / 2 - p.bornClose)).toBeLessThanOrEqual(3 * p.atr + 1e-9);
             expect(p.atr).toBe(atr[p.bornIndex]);
             const { entry, stop } = entryAndStop(p);
             expect(Math.abs(p.poi.target! - entry) / Math.abs(entry - stop)).toBeCloseTo(real.poi.rr!, 9);
@@ -88,6 +89,20 @@ describe('placebo', () => {
             }
         }
         expect(n).toBeGreaterThan(100);
+    });
+
+    it('averages about zero on a random walk without costs', () => {
+        // A neutral control: random zones on a driftless walk should neither win nor lose before costs.
+        const walk = randomWalk(30000, 11);
+        const ser: Series = { meta: { ...series.meta, symbol: 'RW', last: walk.at(-1)!.time }, bars: walk };
+        const st = { ...style, oosFrom: walk[15000]!.time };
+        const su = collectSetups(ser, [], st);
+        const inp: SymbolInput = { series: ser, setups: su, costs: { maker: 0, taker: 0, slippage: 0, funding: 'none' } };
+        const rw = runVariant([inp], st, loose);
+        const res = runPlacebo(rw, new Map(su.map((s) => [`${s.symbol}#${s.poi.id}`, s] as [string, Setup])), new Map([['RW', inp]]), st, loose);
+        const all = res.flatMap((r) => r.setExpectancies);
+        const mean = all.reduce((a, b) => a + b, 0) / all.length;
+        expect(Math.abs(mean)).toBeLessThan(0.1);
     });
 
     it('produces 20 set expectancies per split and a p95 by linear interpolation', () => {
