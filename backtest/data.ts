@@ -14,6 +14,8 @@ export interface LoadOptions {
     /** Read the cache only; never touch the network. */
     offline?: boolean;
     sleep?: (ms: number) => Promise<void>;
+    /** Use this market instead of choosing one (an HTF series follows its chart series). */
+    source?: 'futures' | 'spot';
 }
 
 const DAY_MS = 86_400_000;
@@ -23,6 +25,8 @@ const SPOT_LEAD_MS = 30 * DAY_MS;
 const THROTTLE_MS = 250;
 /** Waits before each retry of an empty window (R3). */
 const RETRY_MS = [2000, 4000, 8000];
+/** Candles aimed for per request window. */
+const WINDOW_BARS = 1000;
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -44,8 +48,8 @@ export function cleanBars(raw: Bar[], tfMs: number): { bars: Bar[]; dropped: num
     return { bars, dropped: sorted.length - bars.length, gaps };
 }
 
-/** Calendar-month windows covering [from, to]. */
-function monthWindows(from: number, to: number): Array<{ key: string; from: number; to: number }> {
+/** Windows of `months` calendar months covering [from, to]. */
+function monthWindows(from: number, to: number, months: number): Array<{ key: string; from: number; to: number }> {
     const out: Array<{ key: string; from: number; to: number }> = [];
     const d = new Date(from);
     let y = d.getUTCFullYear();
@@ -53,13 +57,11 @@ function monthWindows(from: number, to: number): Array<{ key: string; from: numb
     for (;;) {
         const start = Date.UTC(y, m, 1);
         if (start > to) break;
-        const next = Date.UTC(y, m + 1, 1);
-        out.push({ key: `${y}-${String(m + 1).padStart(2, '0')}`, from: Math.max(start, from), to: Math.min(next - 1, to) });
-        m += 1;
-        if (m === 12) {
-            m = 0;
-            y += 1;
-        }
+        const next = Date.UTC(y, m + months, 1);
+        out.push({ key: `${y}-${String(m + 1).padStart(2, '0')}_${months}m`, from: Math.max(start, from), to: Math.min(next - 1, to) });
+        m += months;
+        y += Math.floor(m / 12);
+        m %= 12;
     }
     return out;
 }
@@ -91,15 +93,19 @@ export async function loadSeries(
         probe = { futures: await first(`${symbol}.P`), spot: await first(symbol) };
         writeJson(probePath, probe);
     }
-    const useSpot = probe.futures === null || (probe.spot !== null && probe.futures - probe.spot >= SPOT_LEAD_MS);
+    const useSpot = opts.source
+        ? opts.source === 'spot'
+        : probe.futures === null || (probe.spot !== null && probe.futures - probe.spot >= SPOT_LEAD_MS);
     const source = useSpot ? 'spot' : 'futures';
     const ticker = useSpot ? symbol : `${symbol}.P`;
     const start = useSpot ? probe.spot : probe.futures;
 
     const tfMs = timeframeToMs(tf);
+    // About WINDOW_BARS candles per request window, never less than a month.
+    const months = Math.max(1, Math.floor((WINDOW_BARS * tfMs) / (31 * DAY_MS)));
     const raw: Bar[] = [];
     if (start !== null) {
-        for (const w of monthWindows(Math.max(period.from, start), period.to)) {
+        for (const w of monthWindows(Math.max(period.from, start), period.to, months)) {
             const path = join(cacheDir, 'klines', ticker, tf, `${w.key}.json`);
             let bars = readJson<Bar[]>(path);
             if (!bars) {

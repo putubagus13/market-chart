@@ -47,6 +47,21 @@ describe('backtest data', () => {
         expect(far.bars[0]!.time).toBe(T0);
     });
 
+    it('a forced source overrides the choice', async () => {
+        const s = await loadSeries(fakeSource({ 'BTCUSDT.P': T0 + 40 * DAY, BTCUSDT: T0 }), 'BTCUSDT', 'D', PERIOD, tmp(), { sleep: noSleep, source: 'futures' });
+        expect(s.meta.source).toBe('futures');
+        expect(s.bars[0]!.time).toBe(T0 + 40 * DAY);
+    });
+
+    it('sizes windows to about 1000 candles, whole months at least', async () => {
+        const daily: string[] = [];
+        await loadSeries(fakeSource({ 'XRPUSDT.P': T0, XRPUSDT: T0 }, daily), 'XRPUSDT', 'D', PERIOD, tmp(), { sleep: noSleep });
+        expect(daily).toHaveLength(2 + 1); // two probes, one window for three months of daily candles
+        const fine: string[] = [];
+        await loadSeries(fakeSource({ 'XRPUSDT.P': T0, XRPUSDT: T0 }, fine), 'XRPUSDT', '5', PERIOD, tmp(), { sleep: noSleep });
+        expect(fine).toHaveLength(2 + 3); // one window per month
+    });
+
     it('caches each month and reads it back offline', async () => {
         const dir = tmp();
         const first = await loadSeries(fakeSource({ 'ETHUSDT.P': T0, ETHUSDT: T0 }), 'ETHUSDT', 'D', PERIOD, dir, { sleep: noSleep });
