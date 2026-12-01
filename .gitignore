@@ -1,5 +1,6 @@
 node_modules/
 dist/
+backtest/
 packages/vela-ui/llms.txt
 packages/vela-ui/registry/
 .scratchpad/
