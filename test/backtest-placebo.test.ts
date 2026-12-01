@@ -58,7 +58,8 @@ describe('placebo', () => {
         const real = setups.find((s) => s.poi.rr !== undefined && s.bornIndex > 300 && s.bornIndex < bars.length - 300)!;
         expect(real).toBeDefined();
         for (let k = 0; k < 50; k++) {
-            const p = placeboSetup(real, bars, atr, rnd);
+            const p = placeboSetup(real, bars, atr, rnd)!;
+            expect(p).not.toBeNull();
             expect(p.poi.top - p.poi.bottom).toBeCloseTo(real.poi.top - real.poi.bottom, 9);
             expect(p.poi.dir).toBe(real.poi.dir);
             expect(Math.abs(p.bornIndex - real.bornIndex)).toBeLessThanOrEqual(200);
@@ -68,6 +69,25 @@ describe('placebo', () => {
             const { entry, stop } = entryAndStop(p);
             expect(Math.abs(p.poi.target! - entry) / Math.abs(entry - stop)).toBeCloseTo(real.poi.rr!, 9);
         }
+    });
+
+    it('never places a marketable placebo order', () => {
+        // A real POI's limit sits on the far side of price at birth (a bullish zone below the close); a placebo
+        // order that would fill at once — often already beyond its stop — is redrawn.
+        const atr = atrSeries(bars, 14);
+        const rnd = mulberry32(9);
+        let n = 0;
+        for (const real of setups.filter((_, i) => i % 3 === 0)) {
+            for (let k = 0; k < 10; k++) {
+                const p = placeboSetup(real, bars, atr, rnd);
+                if (!p) continue;
+                n++;
+                const { entry } = entryAndStop(p);
+                const close = bars[p.bornIndex]!.close;
+                expect(p.poi.dir === 1 ? entry < close : entry > close).toBe(true);
+            }
+        }
+        expect(n).toBeGreaterThan(100);
     });
 
     it('produces 20 set expectancies per split and a p95 by linear interpolation', () => {

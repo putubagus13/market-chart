@@ -25,25 +25,34 @@ export function atrSeries(bars: readonly Bar[], len: number): number[] {
     return out;
 }
 
-/** A random zone of the real setup's height and direction, born within ±200 bars and ±3 ATR of it (§5). */
-export function placeboSetup(real: Setup, bars: readonly Bar[], atr: readonly number[], rnd: () => number): Setup {
-    const offset = Math.floor(rnd() * (2 * BORN_JITTER + 1)) - BORN_JITTER;
-    const bornIndex = Math.min(Math.max(real.bornIndex + offset, 0), bars.length - 1);
-    const mid = real.bornClose + (rnd() * 2 - 1) * PRICE_JITTER_ATR * real.atr;
+/** Draws per placebo before giving up on a valid (non-marketable) order. */
+const MAX_DRAWS = 100;
+
+/**
+ * A random zone of the real setup's height and direction, born within ±200 bars and ±3 ATR of it (§5). A draw
+ * whose limit order would be marketable when placed (a bullish entry at or above the born bar's close) is
+ * redrawn, as a real POI's never is; null when no valid draw is found.
+ */
+export function placeboSetup(real: Setup, bars: readonly Bar[], atr: readonly number[], rnd: () => number): Setup | null {
     const half = (real.poi.top - real.poi.bottom) / 2;
-    const s: Setup = {
-        ...real,
-        poi: { ...real.poi, top: mid + half, bottom: mid - half, bornBar: bornIndex, target: undefined },
-        tapped: undefined,
-        bornIndex,
-        atr: atr[bornIndex]!,
-        bornClose: bars[bornIndex]!.close,
-    };
-    if (real.poi.rr !== undefined) {
+    for (let draw = 0; draw < MAX_DRAWS; draw++) {
+        const offset = Math.floor(rnd() * (2 * BORN_JITTER + 1)) - BORN_JITTER;
+        const bornIndex = Math.min(Math.max(real.bornIndex + offset, 0), bars.length - 1);
+        const mid = real.bornClose + (rnd() * 2 - 1) * PRICE_JITTER_ATR * real.atr;
+        const s: Setup = {
+            ...real,
+            poi: { ...real.poi, top: mid + half, bottom: mid - half, bornBar: bornIndex, target: undefined },
+            tapped: undefined,
+            bornIndex,
+            atr: atr[bornIndex]!,
+            bornClose: bars[bornIndex]!.close,
+        };
         const { entry, stop } = entryAndStop(s);
-        s.poi.target = entry + s.poi.dir * real.poi.rr * Math.abs(entry - stop);
+        if (s.poi.dir === 1 ? entry >= s.bornClose : entry <= s.bornClose) continue;
+        if (real.poi.rr !== undefined) s.poi.target = entry + s.poi.dir * real.poi.rr * Math.abs(entry - stop);
+        return s;
     }
-    return s;
+    return null;
 }
 
 export interface PlaceboResult {
@@ -83,6 +92,7 @@ export function runPlacebo(
             if (!atr) atrCache.set(row.symbol, (atr = atrSeries(bars, atrLen)));
             for (let k = 0; k < n; k++) {
                 const p = placeboSetup(s, bars, atr, rnd);
+                if (!p) continue;
                 const r = simulateTrade(bars, buildPlan(p, style, v.entry, v.exit), input.costs);
                 if (r.kind === 'filled') sets[k]!.push(r.rNet);
             }
