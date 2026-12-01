@@ -2594,6 +2594,7 @@ export interface VelaCoreMessageCatalog {
     'widget.replay.speed': string;
     'widget.replay.status': string;
     'widget.replay.step': string;
+    'widget.replay.unreachable': string;
     'widget.shortcuts.deleteDrawing': string;
     'widget.shortcuts.deleteDrawingKeys': string;
     'widget.shortcuts.measure': string;

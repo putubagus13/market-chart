@@ -77,6 +77,13 @@ All notable changes to Vela, newest first.
 
 ### Fixed
 
+- **Bar replay on a deep date or another timeframe.** Starting a replay far back, or switching
+  the timeframe during one, no longer leaves the chart empty or on a single candle: the replay
+  keeps about 300 candles on screen before its starting point. While older candles load after a
+  timeframe switch, the chart stays blank instead of showing candles from after the replay point,
+  and the strip's date and bars-left count follow the new timeframe. When the new timeframe has
+  no data that far back, the chart returns to the previous timeframe with a message, and the
+  replay stays where it was.
 - **Multi-line label tooltips.** A label tooltip with line breaks shows one line per break, instead
   of running them together. Lines written as a label, a tab, then a value line up as a table,
   and a value such as `7/10` gets a small meter.

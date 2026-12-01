@@ -76,6 +76,21 @@ class ReplayFeed implements MarketDataFeed {
     }
 }
 
+/** A feed whose '120' timeframe serves nothing before `floor` — a source with a shorter history there. */
+class ShortHistoryFeed extends ReplayFeed {
+    floor = 0;
+
+    override async load(cfg: MarketConfig): Promise<OHLCV[]> {
+        const out = await super.load(cfg);
+        return cfg.timeframe === '120' ? out.filter((b) => b.time >= this.floor) : out;
+    }
+
+    override async loadRange(cfg: MarketConfig, range: BarRange): Promise<OHLCV[]> {
+        const out = await super.loadRange(cfg, range);
+        return cfg.timeframe === '120' ? out.filter((b) => b.time >= this.floor) : out;
+    }
+}
+
 class FakeRenderer implements IChartRenderer {
     readonly capabilities: RendererCapabilities = {
         panes: true, paneManagement: false, fills: 'primitive', bgcolor: 'primitive', hline: 'native',
@@ -148,8 +163,8 @@ class RecordingEngine implements ScriptingEngine {
 
 const EL = {} as unknown as HTMLElement;
 const charts: Vela[] = [];
-function make(opts: { live?: boolean; bars?: number; total?: number; priceStyle?: string; engine?: ScriptingEngine } = {}) {
-    const feed = new ReplayFeed(opts.total ?? 200);
+function make(opts: { live?: boolean; bars?: number; total?: number; priceStyle?: string; engine?: ScriptingEngine; feed?: ReplayFeed } = {}) {
+    const feed = opts.feed ?? new ReplayFeed(opts.total ?? 200);
     const renderer = new FakeRenderer();
     if (opts.priceStyle) renderer.priceStyleFeature = opts.priceStyle;
     const chart = new Vela(EL, { symbol: 'AAA', timeframe: '60', bars: opts.bars ?? 100, live: opts.live ?? true, volume: false }, { renderer, engines: opts.engine ? [opts.engine] : [], dataFeed: feed });
@@ -166,7 +181,7 @@ afterEach(() => {
 
 describe('chart.replay', () => {
     it('start() cuts the history at `from`, pauses live updates, and reports the queue', async () => {
-        const { chart, feed, renderer } = make();
+        const { chart, feed, renderer } = make({ total: 100 }); // nothing older to load
         await chart.ready();
         expect(feed.subs).toBe(1);
         const shown = renderer.bars; // newest 100 of 200 → closes 100..199
@@ -287,7 +302,7 @@ describe('chart.replay', () => {
     });
 
     it('seeking while active rewinds over the whole tape without ending the replay', async () => {
-        const { chart, renderer } = make();
+        const { chart, renderer } = make({ total: 100 }); // nothing older to load
         await chart.ready();
         const full = [...renderer.bars];
         await chart.replay.start({ from: full[59]!.time });
@@ -319,8 +334,86 @@ describe('chart.replay', () => {
         expect(chart.replay.state.remaining).toBe(49 + 100);
     });
 
+    it('a start that deepens the history also loads bars to show before the cursor', async () => {
+        const { chart, renderer } = make({ bars: 100, total: 1_000 }); // loaded: closes 900–999
+        await chart.ready();
+
+        await chart.replay.start({ from: T0 + 600 * HOUR });
+
+        expect(chart.replay.state).toMatchObject({ cursorTime: T0 + 600 * HOUR, remaining: 399 });
+        expect(renderer.bars.length).toBeGreaterThanOrEqual(300);
+    });
+
+    it('a start near the oldest loaded bar cuts at once, then fills in the bars before it', async () => {
+        const { chart, renderer } = make({ bars: 100, total: 1_000 });
+        await chart.ready();
+
+        void chart.replay.start({ from: T0 + 900 * HOUR }); // the oldest loaded bar
+        expect(chart.replay.state).toMatchObject({ cursorTime: T0 + 900 * HOUR, remaining: 99 });
+        await flush();
+
+        expect(renderer.bars.length).toBe(300);
+        expect(chart.replay.state).toMatchObject({ cursorTime: T0 + 900 * HOUR, remaining: 99 });
+
+        chart.replay.stop();
+        await flush();
+        expect(chart.market.bars).toBe(100);
+        expect(renderer.bars.length).toBe(100); // the borrowed bars are handed back
+    });
+
+    it('bars fetched for a replay that stopped meanwhile are dropped', async () => {
+        const { chart, feed, renderer } = make({ bars: 100, total: 1_000, live: false });
+        await chart.ready();
+        let release: (() => void) | null = null;
+        feed.gate = new Promise<void>((r) => (release = r));
+        await chart.replay.start({ from: T0 + 900 * HOUR });
+        await flush();
+        expect(feed.rangeCalls.length).toBe(1);
+
+        chart.replay.stop();
+        release!();
+        await flush();
+
+        expect(renderer.bars.length).toBe(100);
+        expect(chart.replay.state.active).toBe(false);
+    });
+
+    it('a `from` older than anything the source serves starts with bars on screen, not a lone candle', async () => {
+        const { chart, renderer } = make({ bars: 100, total: 1_000 });
+        await chart.ready();
+
+        await chart.replay.start({ from: T0 - 5_000 * HOUR });
+
+        expect(renderer.bars.length).toBe(300);
+        expect(renderer.bars[0]!.time).toBe(T0);
+        expect(chart.replay.state.remaining).toBe(700);
+    });
+
+    it('a source with a short history still leaves bars to replay', async () => {
+        const { chart, renderer } = make({ bars: 100, total: 120 });
+        await chart.ready();
+
+        await chart.replay.start({ from: T0 - 5_000 * HOUR });
+
+        expect(renderer.bars.length).toBe(60);
+        expect(chart.replay.state.remaining).toBe(60);
+    });
+
+    it('a timeframe switch that deepens the history keeps bars on screen before the carried point', async () => {
+        const { chart, renderer } = make({ bars: 100, total: 1_000 });
+        await chart.ready();
+        await chart.setMarket({ timeframe: '30' }); // the feed stays hourly: at '60' the depth estimate is exact
+        await chart.replay.start({ from: T0 + 600 * HOUR });
+
+        await chart.setMarket({ timeframe: '60' }); // reloads the newest 100 bars; the point is 300 older
+        await vi.waitFor(() => expect(chart.replay.state.cursorTime).not.toBeNull());
+
+        expect(chart.replay.state).toMatchObject({ active: true, cursorTime: T0 + 599 * HOUR }); // the last bar closed by 600h30
+        expect(renderer.bars.length).toBeGreaterThanOrEqual(300);
+    });
+
     it('bounds span the whole walkable history, hidden bars included', async () => {
-        const { chart, renderer } = make();
+        const { chart, renderer } = make({ total: 100 }); // nothing older to load
         expect(chart.replay.bounds).toBeNull();
         await chart.ready();
         const full = [...renderer.bars];
@@ -562,6 +655,106 @@ describe('chart.replay', () => {
         expect(ends).toEqual([]);
     });
 
+    it('a switch whose bars start after the replay point goes back, and the replay keeps its place', async () => {
+        const feed = new ShortHistoryFeed(300);
+        feed.floor = T0 + 240 * HOUR; // the '120' history starts at close 240; the replay stands at 210
+        const { chart, renderer } = make({ bars: 100, total: 300, feed });
+        await chart.ready();
+        const cursor = renderer.bars[10]!.time;
+        await chart.replay.start({ from: cursor });
+        const refused: unknown[] = [];
+        const timeframes: string[] = [];
+        const ends: string[] = [];
+        chart.on('replay:unreachable', (e) => refused.push(e));
+        chart.on('market:changed', (e) => timeframes.push(e.timeframe));
+        chart.on('replay:end', (e) => ends.push(e.reason));
+
+        await chart.setMarket({ timeframe: '120' });
+        await vi.waitFor(() => expect(timeframes).toEqual(['120', '60']));
+        await flush();
+
+        expect(refused).toEqual([{ timeframe: '120' }]);
+        expect(chart.market.timeframe).toBe('60');
+        expect(chart.market.bars).toBe(100); // the depth the refused start borrowed is handed back
+        expect(chart.replay.state).toMatchObject({ active: true, cursorTime: cursor });
+        expect(renderer.bars[renderer.bars.length - 1]!.time).toBe(cursor);
+        expect(ends).toEqual([]);
+        expect(feed.subs - feed.unsubs).toBe(0); // still replaying: no live updates
+    });
+
+    it('a refused switch resumes playback where it was', async () => {
+        const feed = new ShortHistoryFeed(300);
+        feed.floor = T0 + 240 * HOUR;
+        const { chart, renderer } = make({ bars: 100, total: 300, feed });
+        await chart.ready();
+        await chart.replay.start({ from: renderer.bars[10]!.time });
+        chart.replay.play(10_000);
+
+        await chart.setMarket({ timeframe: '120' });
+        await vi.waitFor(() => expect(chart.market.timeframe).toBe('60'));
+        await flush();
+
+        expect(chart.replay.state).toMatchObject({ active: true, playing: true });
+        chart.replay.stop();
+    });
+
+    it('a carried replay shows no candle past its point while older bars load', async () => {
+        const { chart, feed, renderer } = make({ bars: 100, total: 300 });
+        await chart.ready();
+        await chart.replay.start({ from: renderer.bars[0]!.time });
+        let release: (() => void) | null = null;
+        feed.gate = new Promise<void>((r) => (release = r));
+
+        await chart.setMarket({ timeframe: '120' }); // the point sits 1h before the newest 100 bars
+        await flush();
+
+        expect(chart.replay.state.active).toBe(true);
+        expect(renderer.bars).toEqual([]); // the newest bars would show the future
+        release!();
+        feed.gate = null;
+        await vi.waitFor(() => expect(chart.replay.state.cursorTime).not.toBeNull());
+        const cursor = chart.replay.state.cursorTime!;
+        expect(renderer.bars.length).toBeGreaterThan(0);
+        expect(renderer.bars.every((b) => b.time <= cursor)).toBe(true);
+    });
+
+    it('stop() while a carried replay is held back paints the full series and resumes live updates', async () => {
+        const { chart, feed, renderer } = make({ bars: 100, total: 300 });
+        await chart.ready();
+        await chart.replay.start({ from: renderer.bars[0]!.time });
+        feed.gate = new Promise<void>(() => {}); // the older bars never arrive
+        await chart.setMarket({ timeframe: '120' });
+        await flush();
+        expect(renderer.bars).toEqual([]);
+        feed.gate = null;
+
+        chart.replay.stop();
+        await flush();
+
+        expect(chart.replay.state.active).toBe(false);
+        expect(renderer.bars.length).toBe(100);
+        expect(feed.subs - feed.unsubs).toBe(1); // live updates run, exactly once
+    });
+
+    it('a held carry that cannot resume ends the replay with the full series and live updates back', async () => {
+        const feed = new ShortHistoryFeed(300);
+        feed.floor = T0 + 240 * HOUR;
+        const { chart, renderer } = make({ bars: 100, total: 300, feed });
+        await chart.ready();
+        await chart.replay.start({ from: renderer.bars[10]!.time });
+        const ends: string[] = [];
+        chart.on('replay:end', (e) => ends.push(e.reason));
+
+        await chart.setMarket({ timeframe: '120' });
+        await vi.waitFor(() => expect(chart.market.timeframe).toBe('60'));
+        chart.replay.stop(); // the user gives up right after the refused switch
+        await flush();
+
+        expect(ends).toEqual(['stopped']);
+        expect(renderer.bars.length).toBe(100);
+        expect(feed.subs - feed.unsubs).toBe(1);
+    });
+
     it('native indicators restart without live data, and live again on stop and on finish', async () => {
         const contexts: NativeIndicatorContext[] = [];
         registerNativeIndicator({
@@ -637,7 +830,7 @@ describe('chart.replay', () => {
                 };
             },
         });
-        const { chart, renderer } = make({ priceStyle: 'replay-probe' });
+        const { chart, renderer } = make({ total: 100, priceStyle: 'replay-probe' });
         await chart.ready();
         await flush();
         expect(hosts.map((h) => h.live)).toEqual([true]);
@@ -937,7 +1130,7 @@ describe('chart.replay tick replay (setTicks)', () => {
     });
 
     it('a seek or a stop mid-bar puts the stored bar back and aborts the tick requests', async () => {
-        const { chart, renderer } = make();
+        const { chart, renderer } = make({ total: 100 }); // nothing older to load: bar indices stay put
         await chart.ready();
         const full = [...renderer.bars];
         await chart.replay.start({ from: full[49]!.time });
@@ -950,7 +1143,7 @@ describe('chart.replay tick replay (setTicks)', () => {
         chart.replay.play(600);
         await advance(600);
         chart.replay.pause();
-        expect(renderer.bars[renderer.bars.length - 1]!.close).toBe(150.5); // mid-bar
+        expect(renderer.bars[renderer.bars.length - 1]!.close).toBe(50.5); // mid-bar
 
         await chart.replay.start({ from: full[59]!.time }); // forward over the forming bar
         expect(renderer.bars[50]).toEqual(full[50]);
@@ -958,7 +1151,7 @@ describe('chart.replay tick replay (setTicks)', () => {
 
         chart.replay.play(600);
         await advance(600);
-        expect(renderer.bars[renderer.bars.length - 1]!.close).toBe(160.5);
+        expect(renderer.bars[renderer.bars.length - 1]!.close).toBe(60.5);
         vi.useRealTimers();
         chart.replay.stop();
         await flush();

@@ -1,6 +1,6 @@
 // WorkspaceReplay — every cell of a workspace replays on one clock: at any moment each
 // chart shows exactly the bars that had CLOSED by the shared replay time.
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Vela } from '../src/index';
 import { WorkspaceReplay, barClose, lastOpenClosedBy, type WorkspaceReplayHost } from '../src/workspace/WorkspaceReplay';
 import type { IChartRenderer, RendererCapabilities, IndicatorRenderHandle, VisibleRange } from '../src/core/ports/IChartRenderer';
@@ -32,6 +32,7 @@ function series(symbol: string | undefined, tf: string | undefined): OHLCV[] {
     for (let i = 0; i < BASE_BARS; i += step) {
         const time = T0 + i * Q;
         if (symbol === 'GAP' && weekend(time)) continue;
+        if (symbol === 'SHORT' && tf === '60' && time < T0 + 20 * DAY) continue; // its hourly history starts late
         out.push({ time, open: i, high: i + step, low: i - 1, close: i + step - 1, volume: 1 });
     }
     return out;
@@ -282,6 +283,53 @@ describe('WorkspaceReplay', () => {
         expect(shownEnd(b)).toBeLessThanOrEqual(clock);
         expect(replay.state.active).toBe(true);
         expect(ends).toEqual([]); // the workspace replay never ended
+    });
+
+    it('start reports itself once, however many charts it rewinds', async () => {
+        const a = cell('a', 'AAA', '60');
+        const b = cell('b', 'AAA', '15');
+        const { replay } = workspace([a, b]);
+        await Promise.all([a.chart.ready(), b.chart.ready()]);
+        const starts: number[] = [];
+        replay.on('replay:start', (e) => starts.push(e.cursorTime));
+
+        await replay.start({ from: T0 + 20 * DAY });
+        await replay.start({ from: T0 + 21 * DAY }); // a seek
+
+        expect(starts).toEqual([T0 + 20 * DAY, T0 + 21 * DAY]);
+    });
+
+    it('a timeframe switch that carries a chart over reports the replay at its new place', async () => {
+        const a = cell('a', 'AAA', '15');
+        const { replay } = workspace([a]);
+        await a.chart.ready();
+        await replay.start({ from: T0 + 10 * DAY + 5 * HOUR });
+        const starts: Array<{ cursorTime: number; remaining: number }> = [];
+        replay.on('replay:start', (e) => starts.push(e));
+
+        await a.chart.setMarket({ timeframe: '60' });
+        await flush();
+
+        expect(starts).toHaveLength(1);
+        expect(starts[0]).toEqual({ cursorTime: a.chart.replay.state.cursorTime, remaining: a.chart.replay.state.remaining });
+        expect(a.chart.market.timeframe).toBe('60');
+    });
+
+    it('a switch the chart refuses is reported, and the replay stays where it was', async () => {
+        const a = cell('a', 'SHORT', '15');
+        const { replay } = workspace([a]);
+        await a.chart.ready();
+        const pick = T0 + 10 * DAY;
+        await replay.start({ from: pick });
+        const refused: unknown[] = [];
+        replay.on('replay:unreachable', (e) => refused.push(e));
+
+        await a.chart.setMarket({ timeframe: '60' }); // the hourly history starts on day 20
+        await vi.waitFor(() => expect(refused).toEqual([{ timeframe: '60' }]));
+        await vi.waitFor(() => expect(a.chart.market.timeframe).toBe('15'));
+        await flush();
+
+        expect(replay.state).toMatchObject({ active: true, cursorTime: pick });
     });
 
     it('a single-chart layout hands every call to the chart itself (tick replay included)', async () => {

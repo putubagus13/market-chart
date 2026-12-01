@@ -212,6 +212,12 @@ export interface VelaEventMap extends Record<string, unknown> {
    * is back and live updates resumed.
    */
   "replay:end": { reason: ReplayEndReason };
+  /**
+   * A timeframe or session switch could not carry the replay over: the new bars start after
+   * the replay point. The chart went back to the previous view and the replay kept its place.
+   * `timeframe`/`session` name the view that was refused.
+   */
+  "replay:unreachable": { timeframe: string; session?: string };
   /** An indicator's script raised an alert. `indicator` names the source — the
    *  indicator's display title (what its legend row shows). Never fires for bars a
    *  replay reveals (`chart.replay`). */

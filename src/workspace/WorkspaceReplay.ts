@@ -18,6 +18,7 @@ export interface WorkspaceReplayEventMap extends Record<string, unknown> {
     'replay:play': VelaEventMap['replay:play'];
     'replay:pause': undefined;
     'replay:end': VelaEventMap['replay:end'];
+    'replay:unreachable': VelaEventMap['replay:unreachable'];
 }
 
 /** Options for {@link WorkspaceReplay.start}. */
@@ -66,6 +67,8 @@ export class WorkspaceReplay {
     private readonly offHost: () => void;
     /** Inside a group step: chart events are the controller's own doing. */
     private stepping = false;
+    /** Inside `start`: the charts' `replay:start` events are folded into the one it emits. */
+    private starting = false;
     /** Inside `finish`: the charts' `replay:end` events are the controller's own doing. */
     private stopping = false;
     /** Driving a chart's own timer: its play/pause events are not the user's. */
@@ -93,16 +96,21 @@ export class WorkspaceReplay {
         if (!ref) return;
         if (this.playing) this.pause();
         this.rejoining.clear();
-        await ref.chart.replay.start({ from: opts.from });
-        const cursor = ref.chart.replay.state.cursorTime;
-        if (cursor == null) return; // nothing to replay there — the chart warned
-        const session = { clock: barClose(cursor, ref.chart.market.timeframe) };
-        this.session = session;
-        await Promise.all(this.host.cells().filter((c) => c.id !== ref.id).map((c) => this.startCell(c, session.clock)));
-        if (this.session !== session) return; // stopped or superseded meanwhile
-        this.syncPlayback();
-        const s = this.activeChart()?.replay.state;
-        this.bus.emit('replay:start', { cursorTime: s?.cursorTime ?? cursor, remaining: s?.remaining ?? 0 });
+        this.starting = true;
+        try {
+            await ref.chart.replay.start({ from: opts.from });
+            const cursor = ref.chart.replay.state.cursorTime;
+            if (cursor == null) return; // nothing to replay there — the chart warned
+            const session = { clock: barClose(cursor, ref.chart.market.timeframe) };
+            this.session = session;
+            await Promise.all(this.host.cells().filter((c) => c.id !== ref.id).map((c) => this.startCell(c, session.clock)));
+            if (this.session !== session) return; // stopped or superseded meanwhile
+            this.syncPlayback();
+            const s = this.activeChart()?.replay.state;
+            this.bus.emit('replay:start', { cursorTime: s?.cursorTime ?? cursor, remaining: s?.remaining ?? 0 });
+        } finally {
+            this.starting = false;
+        }
     }
 
     /** Reveal the next bar(s): the clock moves to the next bar close on any chart. Returns false when nothing is left. */
@@ -307,6 +315,13 @@ export class WorkspaceReplay {
             }),
             chart.on('replay:step', (e) => {
                 if (this.session && !this.stepping && isActive()) this.bus.emit('replay:step', e);
+            }),
+            // A replay the chart itself moved (carried over a timeframe switch): the session is still on, its place changed.
+            chart.on('replay:start', (e) => {
+                if (this.session && !this.starting && isActive()) this.bus.emit('replay:start', e);
+            }),
+            chart.on('replay:unreachable', (e) => {
+                if (this.session && isActive()) this.bus.emit('replay:unreachable', e);
             }),
             chart.on('replay:tick', (e) => {
                 if (this.session && isActive()) this.bus.emit('replay:tick', e);

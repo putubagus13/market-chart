@@ -24,8 +24,9 @@ export interface ReplayState {
 export interface ReplayStartOptions {
     /**
      * Epoch ms. The chart keeps every bar that opened at or before it and hides the rest.
-     * Older than the loaded history ⇒ the history is deepened first (clamped to the
-     * oldest bar the source serves).
+     * Older than the loaded history ⇒ the history is deepened first. Older than anything the
+     * source serves ⇒ the replay starts a little after its oldest bar, so there are
+     * candles on screen (check `state.cursorTime` for where it landed).
      */
     from: number;
 }
@@ -86,8 +87,9 @@ export interface ReplayBounds {
  * the `bar` event see them as new bars — but script alerts stay quiet (a replayed bar is
  * history, not a live signal). Live updates pause for the duration; `stop()` (or
  * revealing the last bar) restores the full history and resumes them. A timeframe or
- * session switch carries the replay over to the new bars at the same point in time; a
- * symbol switch ends it.
+ * session switch carries the replay over to the new bars at the same point in time — or,
+ * when the new bars start after that point, is undone (`replay:unreachable`) so the replay
+ * keeps its place; a symbol switch ends it.
  */
 export class ReplayControl {
     constructor(private readonly ctrl: ReplayController) {}

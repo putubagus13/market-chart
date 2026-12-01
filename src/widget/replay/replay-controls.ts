@@ -29,6 +29,7 @@ const TEXT = {
     exit: msg('widget.replay.exit', 'Exit replay'),
     status: msg('widget.replay.status', '{date} · {remaining, plural, one {# bar left} other {# bars left}}'),
     noBarAfter: msg('widget.replay.noBarAfter', 'No bar opens after that date'),
+    unreachable: msg('widget.replay.unreachable', 'No data for that timeframe or session at the replay date, so the chart went back'),
 };
 
 /** Playback speeds offered, as multiples of one bar per second. */
@@ -181,6 +182,7 @@ export class ReplayControls {
                 replay.on('replay:play', () => this.renderPlaying()),
                 replay.on('replay:pause', () => this.renderPlaying()),
                 replay.on('replay:end', () => this.onEnd()),
+                replay.on('replay:unreachable', () => ctx.toast(tr(TEXT.unreachable), 'info')),
             );
         }
         this.render();

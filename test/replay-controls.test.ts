@@ -43,16 +43,17 @@ function setup() {
     const host = document.createElement('div');
     document.body.append(host);
     const strips: HTMLElement[] = [];
+    const toasts: string[] = [];
     const ctx = {
         chart: { on: () => () => {}, renderer: { onClick: (cb: (e: ClickEvent) => void) => { clickCb = cb; return () => (clickCb = null); } } },
         host,
         i18n: createTranslator({ locale: 'en' }),
-        toast: () => {},
+        toast: (message: string) => toasts.push(message),
         dockStrip: (el: HTMLElement) => { strips.push(el); host.append(el); return Object.assign(() => el.remove(), { cover: () => {} }); },
         replay,
     } as unknown as WidgetContext;
     const bar = new ReplayControls(ctx);
-    return { bar, replay, click: (time: number | null) => clickCb?.({ time, price: 1 }), hasClickHandler: () => clickCb !== null, strips };
+    return { bar, replay, toasts, click: (time: number | null) => clickCb?.({ time, price: 1 }), hasClickHandler: () => clickCb !== null, strips };
 }
 
 const button = (bar: ReplayControls, label: string): HTMLButtonElement => bar.el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
@@ -100,6 +101,24 @@ describe('replay controls', () => {
         expect(replay.calls).toContain('stop');
         expect(bar.el.hidden).toBe(true);
         expect(bar.el.isConnected).toBe(false);
+    });
+
+    it('tells the user when a timeframe switch could not keep the replay point', async () => {
+        const { bar, replay, toasts } = setup();
+        await bar.startAt(1_000);
+
+        replay.emit('replay:unreachable', { timeframe: '5' });
+
+        expect(toasts).toEqual(['No data for that timeframe or session at the replay date, so the chart went back']);
+    });
+
+    it('follows the replay when the chart moves it by itself (a carried switch)', async () => {
+        const { bar, replay } = setup();
+        await bar.startAt(1_000);
+
+        replay.emit('replay:start', { cursorTime: 7_000, remaining: 42 });
+
+        expect(bar.el.textContent).toContain('42 bars left');
     });
 
     it('refuses a start at or after the last bar', async () => {
