@@ -1,0 +1,171 @@
+// Candles and funding for the backtest: downloaded month by month through the chart's own Binance
+// provider, cached on disk, and cleaned (spec §1, rulings R3–R5).
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { BinanceProvider } from '../src/data/providers/binance/BinanceProvider';
+import { timeframeToMs } from '../src/data/timeframe';
+import type { Bar, FundingPoint, Series } from './types';
+
+export interface BarSource {
+    getBars(ticker: string, tf: string, range: { from: number; to: number }): Promise<Bar[]>;
+}
+
+export interface LoadOptions {
+    /** Read the cache only; never touch the network. */
+    offline?: boolean;
+    sleep?: (ms: number) => Promise<void>;
+}
+
+const DAY_MS = 86_400_000;
+/** Spot must cover this much more of the period than futures before it is preferred (R4). */
+const SPOT_LEAD_MS = 30 * DAY_MS;
+/** Pause between network requests. */
+const THROTTLE_MS = 250;
+/** Waits before each retry of an empty window (R3). */
+const RETRY_MS = [2000, 4000, 8000];
+
+const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function readJson<T>(path: string): T | undefined {
+    return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as T) : undefined;
+}
+
+function writeJson(path: string, value: unknown): void {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(value));
+}
+
+/** Sort, de-duplicate, drop volume-0 candles and count interval gaps (R5). */
+export function cleanBars(raw: Bar[], tfMs: number): { bars: Bar[]; dropped: number; gaps: number } {
+    const sorted = [...raw].sort((a, b) => a.time - b.time).filter((b, i, a) => i === 0 || b.time !== a[i - 1]!.time);
+    let gaps = 0;
+    for (let i = 1; i < sorted.length; i++) if (sorted[i]!.time - sorted[i - 1]!.time > tfMs) gaps++;
+    const bars = sorted.filter((b) => b.volume > 0);
+    return { bars, dropped: sorted.length - bars.length, gaps };
+}
+
+/** Calendar-month windows covering [from, to]. */
+function monthWindows(from: number, to: number): Array<{ key: string; from: number; to: number }> {
+    const out: Array<{ key: string; from: number; to: number }> = [];
+    const d = new Date(from);
+    let y = d.getUTCFullYear();
+    let m = d.getUTCMonth();
+    for (;;) {
+        const start = Date.UTC(y, m, 1);
+        if (start > to) break;
+        const next = Date.UTC(y, m + 1, 1);
+        out.push({ key: `${y}-${String(m + 1).padStart(2, '0')}`, from: Math.max(start, from), to: Math.min(next - 1, to) });
+        m += 1;
+        if (m === 12) {
+            m = 0;
+            y += 1;
+        }
+    }
+    return out;
+}
+
+/**
+ * The candles of `symbol` on `tf` over `period`: futures (`<symbol>.P`) unless spot covers at least 30 more
+ * days of the period (R4), one month per request, each month cached under `cacheDir`.
+ */
+export async function loadSeries(
+    src: BarSource,
+    symbol: string,
+    tf: string,
+    period: { from: number; to: number },
+    cacheDir: string,
+    opts: LoadOptions = {},
+): Promise<Series> {
+    const sleep = opts.sleep ?? realSleep;
+    const call = async (ticker: string, t: string, range: { from: number; to: number }): Promise<Bar[]> => {
+        if (opts.offline) throw new Error(`offline: ${ticker} ${t} is not cached`);
+        await sleep(THROTTLE_MS);
+        return src.getBars(ticker, t, range);
+    };
+
+    // Where each market's data starts inside the period (daily probe, cached).
+    const probePath = join(cacheDir, 'probe', `${symbol}_${period.from}_${period.to}.json`);
+    let probe = readJson<{ futures: number | null; spot: number | null }>(probePath);
+    if (!probe) {
+        const first = async (ticker: string): Promise<number | null> => (await call(ticker, 'D', period))[0]?.time ?? null;
+        probe = { futures: await first(`${symbol}.P`), spot: await first(symbol) };
+        writeJson(probePath, probe);
+    }
+    const useSpot = probe.futures === null || (probe.spot !== null && probe.futures - probe.spot >= SPOT_LEAD_MS);
+    const source = useSpot ? 'spot' : 'futures';
+    const ticker = useSpot ? symbol : `${symbol}.P`;
+    const start = useSpot ? probe.spot : probe.futures;
+
+    const tfMs = timeframeToMs(tf);
+    const raw: Bar[] = [];
+    if (start !== null) {
+        for (const w of monthWindows(Math.max(period.from, start), period.to)) {
+            const path = join(cacheDir, 'klines', ticker, tf, `${w.key}.json`);
+            let bars = readJson<Bar[]>(path);
+            if (!bars) {
+                if (opts.offline) bars = [];
+                else {
+                    bars = await call(ticker, tf, w);
+                    for (let i = 0; bars.length === 0 && i < RETRY_MS.length; i++) {
+                        await sleep(RETRY_MS[i]!);
+                        bars = await call(ticker, tf, w);
+                    }
+                    // Cache only complete, non-empty months, so a failed one is fetched again next run.
+                    if (bars.length > 0 && w.to < Date.now() - tfMs) writeJson(path, bars);
+                }
+            }
+            raw.push(...bars);
+        }
+    }
+    const inPeriod = raw.filter((b) => b.time >= period.from && b.time <= period.to);
+    const { bars, dropped, gaps } = cleanBars(inPeriod, tfMs);
+    return {
+        meta: { symbol, tf, source, dropped, gaps, first: bars[0]?.time ?? NaN, last: bars[bars.length - 1]?.time ?? NaN },
+        bars,
+    };
+}
+
+const FUNDING_URL = 'https://fapi.binance.com/fapi/v1/fundingRate';
+
+async function fetchJsonDefault(url: string): Promise<unknown> {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return res.json();
+}
+
+/** Historical funding rates of the USDⓈ-M perpetual `symbol` over `period`, paginated and cached. */
+export async function loadFunding(
+    symbol: string,
+    period: { from: number; to: number },
+    cacheDir: string,
+    fetchJson: (url: string) => Promise<unknown> = fetchJsonDefault,
+): Promise<FundingPoint[]> {
+    const path = join(cacheDir, 'funding', `${symbol}_${period.from}_${period.to}.json`);
+    const cached = readJson<FundingPoint[]>(path);
+    if (cached) return cached;
+    const out: FundingPoint[] = [];
+    let cursor = period.from;
+    for (;;) {
+        const url = `${FUNDING_URL}?symbol=${symbol}&startTime=${cursor}&endTime=${period.to}&limit=1000`;
+        const chunk = (await fetchJson(url)) as Array<{ fundingTime: number; fundingRate: string }>;
+        if (!Array.isArray(chunk) || chunk.length === 0) break;
+        for (const r of chunk) out.push({ time: Number(r.fundingTime), rate: Number(r.fundingRate) });
+        cursor = Number(chunk[chunk.length - 1]!.fundingTime) + 1;
+        if (chunk.length < 1000) break;
+        await realSleep(THROTTLE_MS);
+    }
+    out.sort((a, b) => a.time - b.time);
+    writeJson(path, out);
+    return out;
+}
+
+/** The chart's Binance provider as a bar source. */
+export function binanceSource(): BarSource {
+    const provider = new BinanceProvider();
+    return {
+        async getBars(ticker, tf, range) {
+            const bars = await provider.getBars(ticker, tf, range);
+            return bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume ?? 0 }));
+        },
+    };
+}
