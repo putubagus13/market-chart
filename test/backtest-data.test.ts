@@ -62,6 +62,20 @@ describe('backtest data', () => {
         expect(fine).toHaveLength(2 + 3); // one window per month
     });
 
+    it('drops candles that have not closed and still caches the window', async () => {
+        const dir = tmp();
+        // The period has ended, but weekly candles opened in its last week close after `now`.
+        const now = Date.UTC(2025, 3, 1, 12);
+        const s = await loadSeries(fakeSource({ 'ADAUSDT.P': T0, ADAUSDT: T0 }), 'ADAUSDT', 'W', PERIOD, dir, { sleep: noSleep, now });
+        expect(s.bars.at(-1)!.time).toBe(Date.UTC(2025, 2, 25));
+        const throwing: BarSource = {
+            getBars: () => {
+                throw new Error('network used offline');
+            },
+        };
+        expect(await loadSeries(throwing, 'ADAUSDT', 'W', PERIOD, dir, { offline: true, sleep: noSleep, now })).toEqual(s);
+    });
+
     it('caches each month and reads it back offline', async () => {
         const dir = tmp();
         const first = await loadSeries(fakeSource({ 'ETHUSDT.P': T0, ETHUSDT: T0 }), 'ETHUSDT', 'D', PERIOD, dir, { sleep: noSleep });

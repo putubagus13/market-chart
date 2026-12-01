@@ -73,6 +73,18 @@ describe('backtest setups', () => {
         }
     });
 
+    it('scores HTF alignment from the HTF candles', () => {
+        const htf: Bar[] = [];
+        for (let i = 0; i + 3 < bars.length; i += 4) {
+            const g = bars.slice(i, i + 4);
+            htf.push({ time: g[0]!.time, open: g[0]!.open, high: Math.max(...g.map((x) => x.high)), low: Math.min(...g.map((x) => x.low)), close: g[3]!.close, volume: 1 });
+        }
+        const withHtf = collectSetups(series, htf, { ...style, htf: '240' });
+        expect(new Set(withHtf.map((s) => s.poi.breakdown.htf))).toEqual(new Set([0, 10]));
+        // without HTF candles the engine falls back to its own swing trend (half weight)
+        expect(setups.some((s) => s.poi.breakdown.htf === 5)).toBe(true);
+    });
+
     it('drops POIs born during warm-up', () => {
         expect(setups.every((s) => s.bornIndex >= 2 * 10)).toBe(true);
     });

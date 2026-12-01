@@ -16,6 +16,8 @@ export interface LoadOptions {
     sleep?: (ms: number) => Promise<void>;
     /** Use this market instead of choosing one (an HTF series follows its chart series). */
     source?: 'futures' | 'spot';
+    /** The current time (tests); candles that have not closed by then are dropped. */
+    now?: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -79,6 +81,7 @@ export async function loadSeries(
     opts: LoadOptions = {},
 ): Promise<Series> {
     const sleep = opts.sleep ?? realSleep;
+    const now = opts.now ?? Date.now();
     const call = async (ticker: string, t: string, range: { from: number; to: number }): Promise<Bar[]> => {
         if (opts.offline) throw new Error(`offline: ${ticker} ${t} is not cached`);
         await sleep(THROTTLE_MS);
@@ -111,13 +114,14 @@ export async function loadSeries(
             if (!bars) {
                 if (opts.offline) bars = [];
                 else {
-                    bars = await call(ticker, tf, w);
+                    const fetchWindow = async (): Promise<Bar[]> => (await call(ticker, tf, w)).filter((b) => b.time + tfMs <= now);
+                    bars = await fetchWindow();
                     for (let i = 0; bars.length === 0 && i < RETRY_MS.length; i++) {
                         await sleep(RETRY_MS[i]!);
-                        bars = await call(ticker, tf, w);
+                        bars = await fetchWindow();
                     }
-                    // Cache only complete, non-empty months, so a failed one is fetched again next run.
-                    if (bars.length > 0 && w.to < Date.now() - tfMs) writeJson(path, bars);
+                    // Cache only non-empty windows whose range has ended, so a failed one is fetched again next run.
+                    if (bars.length > 0 && w.to < now) writeJson(path, bars);
                 }
             }
             raw.push(...bars);
