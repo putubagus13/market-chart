@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import type { OHLCV } from '../src/core/model/ohlcv';
 import {
-    currentRange, findBreaks, findEqualLevels, findFairValueGaps, findOrderBlocks, findPivots, swingLabels, zoneBounds,
+    currentRange, findBreaks, findEqualLevels, findFairValueGaps, findOrderBlocks, findPivots, pivotAt, swingLabels, zoneBounds,
     type Dir, type Pivot, type StructureBreak,
 } from '../src/core/native-indicators/classics/smc-core';
 
@@ -28,6 +28,26 @@ describe('findPivots', () => {
     it('finds nothing with fewer bars than 2·length+1', () => {
         expect(findPivots(fromLows([10, 9, 8, 9]), 2)).toEqual([]);
         expect(findPivots([], 5)).toEqual([]);
+    });
+});
+
+describe('pivotAt', () => {
+    it('agrees with findPivots at every bar', () => {
+        const b = Array.from({ length: 300 }, (_, i) => ({ high: 100 + Math.sin(i / 3) * 5 + (i % 7), low: 95 + Math.sin(i / 3) * 5 - (i % 5), close: 98 }));
+        const full = bars(b.map((x) => [x.high, x.low, x.close]));
+        const found = findPivots(full, 4);
+        for (let i = 0; i < full.length; i++) {
+            const at = pivotAt(full, i, 4);
+            expect(at.high, `high @${i}`).toBe(found.some((p) => p.kind === 'high' && p.index === i));
+            expect(at.low, `low @${i}`).toBe(found.some((p) => p.kind === 'low' && p.index === i));
+        }
+    });
+
+    it('a flat top is a pivot only at its first bar, and a bar without length bars on a side is none', () => {
+        const b = bars([1, 2, 5, 5, 5, 2, 1].map((h) => [h, h - 1, h - 0.5]));
+        expect([2, 3, 4].map((i) => pivotAt(b, i, 2).high)).toEqual([true, false, false]);
+        expect(pivotAt(b, 1, 2)).toEqual({ high: false, low: false });
+        expect(pivotAt(b, 6, 2)).toEqual({ high: false, low: false });
     });
 });
 

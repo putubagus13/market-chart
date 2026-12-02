@@ -20,25 +20,34 @@ export interface Pivot {
 }
 
 /**
- * Pivots of `length`: a high at `i` beats every high of the `length` bars before it and is not beaten by the
- * `length` bars after it (so a flat top counts once, at its first bar); lows mirror it. Only bars with `length`
- * bars on both sides qualify. Sorted by bar.
+ * Whether bar `i` is a pivot of `length`: a high beats every high of the `length` bars before it and is not beaten
+ * by the `length` bars after it (so a flat top counts once, at its first bar); a low mirrors it. A bar without
+ * `length` bars on both sides is neither.
  */
+export function pivotAt(bars: ReadonlyArray<{ high: number; low: number }>, i: number, length: number): { high: boolean; low: boolean } {
+    const n = Math.max(1, Math.floor(length));
+    if (i < n || i + n >= bars.length) return { high: false, low: false };
+    const b = bars[i]!;
+    let high = true;
+    let low = true;
+    for (let k = 1; k <= n && (high || low); k++) {
+        const before = bars[i - k]!;
+        const after = bars[i + k]!;
+        if (!(b.high > before.high && b.high >= after.high)) high = false;
+        if (!(b.low < before.low && b.low <= after.low)) low = false;
+    }
+    return { high, low };
+}
+
+/** Pivots of `length` (see {@link pivotAt}), sorted by bar. */
 export function findPivots(bars: readonly OHLCV[], length: number): Pivot[] {
     const out: Pivot[] = [];
     const n = Math.max(1, Math.floor(length));
     for (let i = n; i + n < bars.length; i++) {
         const b = bars[i]!;
-        let high = true;
-        let low = true;
-        for (let k = 1; k <= n && (high || low); k++) {
-            const before = bars[i - k]!;
-            const after = bars[i + k]!;
-            if (!(b.high > before.high && b.high >= after.high)) high = false;
-            if (!(b.low < before.low && b.low <= after.low)) low = false;
-        }
-        if (high) out.push({ kind: 'high', index: i, time: b.time, price: b.high, confirmedAt: i + n });
-        if (low) out.push({ kind: 'low', index: i, time: b.time, price: b.low, confirmedAt: i + n });
+        const at = pivotAt(bars, i, n);
+        if (at.high) out.push({ kind: 'high', index: i, time: b.time, price: b.high, confirmedAt: i + n });
+        if (at.low) out.push({ kind: 'low', index: i, time: b.time, price: b.low, confirmedAt: i + n });
     }
     return out;
 }
