@@ -27,6 +27,7 @@ import { registerVolume } from './core/native-indicators/volume';
 import { registerVpvr } from './core/native-indicators/vpvr';
 import { registerClassicIndicators } from './core/native-indicators/classics';
 import { registerLiquidityPoi } from './core/native-indicators/liquidity-poi';
+import { registerSmcFibo } from './core/native-indicators/smc-fibo';
 import { LocaleState, pickLocalization } from './core/i18n/translator';
 import type { LocalizationOptions, Translator } from './core/i18n/types';
 
@@ -78,6 +79,7 @@ export class Vela {
         registerVpvr();
         registerClassicIndicators();
         registerLiquidityPoi();
+        registerSmcFibo();
         const element = resolveElement(container);
         const theme = resolveTheme(options.theme);
         const display = {
