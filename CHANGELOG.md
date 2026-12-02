@@ -6,6 +6,13 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **SMC Fibo OTE (beta).** A new overlay that draws the Fibonacci range of the latest swing and
+  waits for price to pull back into the 0.618–0.786 zone. It signals BUY or SELL only when enough
+  internal structure formed during the pullback, an order block or a support/resistance level sits
+  in the zone, and an internal change of character confirms within a set number of bars. Each
+  signal comes with a stop, two targets and an alert, and a setup that fails a condition is marked
+  with a cross. It reads closed bars only, so a signal never repaints. The level to touch, whether a
+  wick or a close counts, the confluence rule and the windows are settings.
 - **Liquidity POI Score (beta).** A new overlay maps resting liquidity (equal highs and lows,
   swing highs and lows, the previous day's and week's highs and lows), tells a sweep from a
   break, and marks the order blocks a displacement leaves behind after a structure break. It
