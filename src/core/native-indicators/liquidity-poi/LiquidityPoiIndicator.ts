@@ -6,6 +6,7 @@ import { timeframeToMs } from '../../../data/timeframe';
 import type { NativeIndicator, NativeIndicatorContext, NativeIndicatorDescriptor } from '../NativeIndicator';
 import { registerNativeIndicator } from '../NativeIndicator';
 import { localizeInput, type InputLabels } from '../localize';
+import { sameBar } from '../bars';
 import { bool, num } from '../classics/define';
 import { CLASSIC_INPUT_LABELS } from '../classics/labels';
 import { STYLE, boolInput, colorInput, floatInput, intInput, optionInput } from '../classics/shared';
@@ -82,10 +83,6 @@ const INPUTS: ClassicInput[] = [
     boolInput('showEquilibrium', msg('indicator.lpoi.showEquilibrium', 'Equilibrium Line'), false, STYLE, msg('indicator.lpoi.showEquilibrium.tooltip', 'A thin line at the middle of the swing dealing range.')),
     grouped(STYLE, floatInput('maxDistanceAtr', msg('indicator.lpoi.maxDistanceAtr', 'Max Distance from Price (× ATR)'), DEFAULT_MAX_DISTANCE_ATR, 0, 1000, 1, msg('indicator.lpoi.maxDistanceAtr.tooltip', 'Draw untaken liquidity and POIs only within this many ATRs of the last close, so far-away ones do not squeeze the chart. 0 draws them all.'))),
 ];
-
-/** Whether two bars are the same bar with the same prices (a price style re-derives them all). */
-const sameBar = (a: OHLCV | undefined, b: OHLCV | null): boolean =>
-    !!a && !!b && a.time === b.time && a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close;
 
 /** Merge a live higher-timeframe bar into its ascending cache (replace the same open time, append a newer one). */
 function mergeLiveBar(bars: OHLCV[], incoming: OHLCV): void {
