@@ -1,5 +1,6 @@
 // The user's trading methods ("S&R", "Breakout", …): the simulator groups its trades by them, shows each one's
 // results on a card, and remembers where each one's last bar replay stood so it can be continued. Pure data — no DOM.
+import { cleanAccountSettings, type AccountSettings } from './account';
 import { computeStats } from './sim-stats';
 import type { SimTrade } from './sim-engine';
 import { MAX_METHOD_ID, isMethodId } from './trade-labels';
@@ -24,6 +25,8 @@ export interface SimMethod {
     name: string;
     createdAt: number;
     session?: MethodSession;
+    /** The method's demo account, where it differs from the defaults. */
+    account?: AccountSettings;
 }
 
 export type AddResult = { ok: true; method: SimMethod } | { ok: false; reason: 'empty' | 'duplicate' | 'full' };
@@ -49,6 +52,8 @@ const freshId = (now: number): string => `m_${now.toString(36)}_${(counter++).to
 export class MethodBook {
     private list: SimMethod[] = [];
     private active: string | null = null;
+    /** The account of "No method". */
+    private defaultAccount: AccountSettings = {};
     private readonly listeners = new Set<() => void>();
 
     get methods(): readonly SimMethod[] {
@@ -109,6 +114,29 @@ export class MethodBook {
         this.emit();
     }
 
+    /** What the user set on the account of a method, or of "No method" (`null`). */
+    accountOf(id: string | null): AccountSettings {
+        return { ...(id === null ? this.defaultAccount : this.list.find((m) => m.id === id)?.account) };
+    }
+
+    /** Change an account's settings. A value that cannot be used is ignored; `undefined` goes back to the default. */
+    setAccount(id: string | null, patch: AccountSettings): void {
+        if (id !== null && !this.has(id)) return;
+        const next: AccountSettings = { ...this.accountOf(id), ...cleanAccountSettings(patch) };
+        for (const field of Object.keys(patch) as Array<keyof AccountSettings>) if (patch[field] === undefined) delete next[field];
+        const before = this.accountOf(id);
+        if (next.startBalance === before.startBalance && next.feeRate === before.feeRate && next.estimateRisk === before.estimateRisk) return;
+        if (id === null) this.defaultAccount = next;
+        else this.list = this.list.map((m) => (m.id === id ? withAccount(m, next) : m));
+        this.emit();
+    }
+
+    /** Replace the "No method" account with a saved one (untrusted). */
+    restoreDefaultAccount(raw: unknown): void {
+        this.defaultAccount = cleanAccountSettings(raw);
+        this.emit();
+    }
+
     recordSession(id: string, session: MethodSession): void {
         if (!this.has(id) || !isSession(session)) return;
         const prev = this.list.find((m) => m.id === id)?.session;
@@ -129,6 +157,7 @@ export class MethodBook {
             if (!r.ok) continue;
             added += 1;
             if (m.session) this.recordSession(r.method.id, m.session);
+            if (m.account) this.setAccount(r.method.id, cleanAccountSettings(m.account));
         }
         return added;
     }
@@ -147,7 +176,7 @@ export class MethodBook {
     }
 
     toJSON(): { methods: SimMethod[]; active: string | null } {
-        return { methods: this.list.map((m) => ({ ...m, ...(m.session ? { session: { ...m.session } } : {}) })), active: this.active };
+        return { methods: this.list.map((m) => ({ ...m, ...(m.session ? { session: { ...m.session } } : {}), ...(m.account ? { account: { ...m.account } } : {}) })), active: this.active };
     }
 
     /** Load a saved payload (untrusted): malformed methods and repeated ids are skipped, a bad session is dropped. */
@@ -156,7 +185,7 @@ export class MethodBook {
         const list: SimMethod[] = [];
         for (const m of raw) {
             if (!isSimMethod(m) || list.some((x) => x.id === m.id) || list.length >= MAX_METHODS) continue;
-            list.push({ id: m.id, name: m.name, createdAt: m.createdAt, ...(isSession(m.session) ? { session: { ...m.session } } : {}) });
+            list.push(withAccount({ id: m.id, name: m.name, createdAt: m.createdAt, ...(isSession(m.session) ? { session: { ...m.session } } : {}) }, cleanAccountSettings(m.account)));
         }
         this.list = list;
         const active = isRecord(payload) ? payload.active : null;
@@ -172,6 +201,12 @@ export class MethodBook {
     private emit(): void {
         for (const cb of [...this.listeners]) cb();
     }
+}
+
+/** `method` with `account`, or without the key when nothing is set. */
+function withAccount(method: SimMethod, account: AccountSettings): SimMethod {
+    const { account: _old, ...rest } = method;
+    return Object.keys(account).length ? { ...rest, account } : rest;
 }
 
 /**

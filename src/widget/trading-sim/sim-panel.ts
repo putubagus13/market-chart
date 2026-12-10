@@ -23,6 +23,7 @@ import { OrderView } from './order-view';
 import { PositionsView } from './positions-view';
 import { HistoryView } from './history-view';
 import { TEXT } from './sim-text';
+import { SIM_KEY, SIM_ORIGINAL_KEY, extrasOf, restoreOriginal, restoreSim, serializeSim } from './sim-storage';
 
 registerIcon('trade', svg16('<path d="M2 12.5 6 8.5l2.5 2.5L14 5.5"/><path d="M10.5 5.5H14V9"/>'));
 
@@ -65,20 +66,7 @@ export function evidenceOf(ctx: Pick<WidgetContext, 'host' | 'i18n' | 'toast'>, 
     return e;
 }
 
-/** What the shell's document keeps of the simulator, or undefined when there is nothing to keep. */
-export function serializeSim(engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence, methods: MethodBook): Record<string, unknown> | undefined {
-    const pipSizes = pips.toJSON();
-    if (!(engine.history.length || engine.orderLog.length || Object.keys(pipSizes).length || !evidence.screenshots || methods.methods.length)) return undefined;
-    return { ...engine.toJSON(), pipSizes, settings: { screenshots: evidence.screenshots }, methods: methods.toJSON() };
-}
-
-export function restoreSim(payload: unknown, engine: SimulationEngine, pips: PipSizes, evidence: TradeEvidence, methods: MethodBook): void {
-    const saved = payload as { pipSizes?: unknown; settings?: { screenshots?: unknown }; methods?: unknown } | null;
-    engine.restoreHistory(payload);
-    methods.restore(saved?.methods);
-    pips.restore(saved?.pipSizes);
-    if (typeof saved?.settings?.screenshots === 'boolean') evidence.screenshots = saved.settings.screenshots;
-}
+export { serializeSim, restoreSim };
 
 export { averageTrueRange } from './sim-session';
 
@@ -283,9 +271,16 @@ export function installTradingSimulator(): void {
     });
 
     registerStatePersistence({
-        key: 'vela.tradingSim',
+        key: SIM_KEY,
         scope: 'global',
         serialize: (ctx) => serializeSim(simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx)),
-        restore: (payload, ctx) => restoreSim(payload, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx)),
+        restore: (payload, ctx) => restoreSim(payload, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx), extrasOf(ctx)),
+    });
+    // Registered after the records, so a saved copy lands after theirs and replaces a newer one.
+    registerStatePersistence({
+        key: SIM_ORIGINAL_KEY,
+        scope: 'global',
+        serialize: (ctx) => extrasOf(ctx).original,
+        restore: (payload, ctx) => restoreOriginal(payload, extrasOf(ctx)),
     });
 }

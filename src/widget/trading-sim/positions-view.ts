@@ -65,7 +65,7 @@ export class PositionsView {
 
     private openCard(trade: SimTrade): HTMLElement {
         const close = createButton({ text: this.ctx.i18n.t(TEXT.close), size: 'xs', variant: 'outline', onClick: () => this.session.closeTrade(trade.id) }).el;
-        const card = tradeCard(this.ctx, this.session, trade, { ...trade, exit: this.session.lastBar?.close ?? trade.entry }, close);
+        const card = tradeCard(this.ctx, this.session, trade, { ...trade, exit: this.session.lastBarOf(trade.symbol)?.close ?? trade.entry }, close);
         card.append(...this.stopControls(trade, priceDecimals(trade.entry, trade.pip)));
         card.append(labelRow(this.ctx, this.session, trade.id, trade.tags, trade.note, trade.methodId));
         return card;

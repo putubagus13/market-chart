@@ -679,3 +679,82 @@ describe('trades carry their method', () => {
         expect(restored.history[0]!.methodId).toBe('A');
     });
 });
+
+describe('money trades and liquidation', () => {
+    const money = (leverage: number) => ({ notional: 1000, leverage, feeRate: 0.05 });
+    const order = (extra: Partial<OpenOrder>): OpenOrder => ({ symbol: 'X', timeframe: '60', side: 'long', entry: 100, sl: 98, tp: 104, openTime: 0, pip: 0.01, ...extra });
+    const at = (low: number, high: number) => ({ time: 1, low, high, close: (low + high) / 2 });
+    const run = (leverage: number, low: number, high = 100.2) => {
+        const e = new SimulationEngine();
+        e.place(order(money(leverage)));
+        return e.onBar('X', '60', at(low, high))[0]!;
+    };
+
+    it('liquidates before a stop that lies beyond the liquidation price', () => {
+        const t = run(100, 99.4);
+        expect(t).toMatchObject({ outcome: 'sl', liquidated: true, exit: 99.5, sl: 98 });
+        expect(resultR(t)).toBeCloseTo(-0.5, 9);
+    });
+
+    it('treats a stop on the liquidation price as a liquidation', () => {
+        const t = run(40, 97.9);
+        expect(t.liquidated).toBe(true);
+        expect(resultR(t)).toBeCloseTo(-1.25, 9);
+    });
+
+    it('keeps the stop when it is nearer', () => {
+        const t = run(10, 97.9);
+        expect(t.exit).toBe(98);
+        expect(t.liquidated).toBeUndefined();
+    });
+
+    it('takes the adverse level when a bar reaches both', () => {
+        expect(run(100, 99, 105).liquidated).toBe(true);
+    });
+
+    it('liquidates a short above its entry', () => {
+        const e = new SimulationEngine();
+        e.place(order({ ...money(100), side: 'short', sl: 102, tp: 96 }));
+        const t = e.onBar('X', '60', at(99.8, 100.6))[0]!;
+        expect(t.liquidated).toBe(true);
+        expect(t.exit).toBeCloseTo(100.5, 9);
+        expect(t.mae).toBeCloseTo(0.5, 9); // it never went further against the trade than the exit
+    });
+
+    it('liquidates an order that fills on a bar already past the level', () => {
+        const e = new SimulationEngine();
+        e.placePending(order(money(100)), 101); // a buy limit at 100
+        e.onBar('X', '60', at(99, 100.5));
+        expect(e.history[0]).toMatchObject({ liquidated: true, exit: 99.5 });
+    });
+
+    it('never liquidates a trade without leverage', () => {
+        const e = new SimulationEngine();
+        e.place(order({}));
+        expect(e.onBar('X', '60', at(99, 100.2))).toEqual([]);
+    });
+
+    it('removes an invalid money field and keeps the record', () => {
+        const e = new SimulationEngine();
+        const saved = { ...order({}), id: 'a', mfe: 0, mae: 0, closeTime: 1, exit: 98, outcome: 'sl' as const };
+        const record = { ...order({}), id: 'b', placedAt: 0, endedAt: 1, outcome: 'cancelled' as const, reason: 'user' as const };
+        e.restoreHistory({ trades: [{ ...saved, leverage: 500, notional: -1, feeRate: '0.05', liquidated: 'yes' }], orders: [{ ...record, leverage: 0, notional: 'big' }] });
+        expect(e.history).toHaveLength(1);
+        expect(e.orderLog).toHaveLength(1);
+        for (const key of ['leverage', 'notional', 'feeRate', 'liquidated']) expect(e.history[0]).not.toHaveProperty(key);
+        for (const key of ['leverage', 'notional']) expect(e.orderLog[0]).not.toHaveProperty(key);
+    });
+
+    it('restores a valid money trade whole', () => {
+        const e = new SimulationEngine();
+        const saved = { ...order(money(100)), id: 'a', mfe: 0, mae: 0.5, closeTime: 1, exit: 99.5, outcome: 'sl', liquidated: true };
+        e.restoreHistory({ trades: [saved] });
+        expect(e.history[0]).toEqual(saved);
+    });
+
+    it('keeps the size of a cancelled order', () => {
+        const e = new SimulationEngine();
+        e.cancelPending(e.placePending(order(money(10)), 101)!.id, 1);
+        expect(e.orderLog[0]).toMatchObject(money(10));
+    });
+});

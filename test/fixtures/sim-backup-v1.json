@@ -1,0 +1,110 @@
+{
+    "format": "vela.tradingSim",
+    "version": 1,
+    "exportedAt": 1,
+    "pipSizes": {
+        "BTCUSDT": 1
+    },
+    "trades": [
+        {
+            "id": "t1",
+            "symbol": "BTCUSDT",
+            "timeframe": "60",
+            "side": "long",
+            "entry": 100,
+            "sl": 98,
+            "tp": 104,
+            "openTime": 3600000,
+            "pip": 0.01,
+            "mfe": 4,
+            "mae": 1,
+            "initialSl": 98,
+            "peak": 104,
+            "placedAt": 3600000,
+            "closeTime": 7200000,
+            "exit": 104,
+            "outcome": "tp"
+        },
+        {
+            "id": "t2",
+            "symbol": "ETHUSDT",
+            "timeframe": "15",
+            "side": "short",
+            "entry": 200,
+            "sl": 201,
+            "tp": 190,
+            "openTime": 3600000,
+            "pip": 0.01,
+            "mfe": 3,
+            "mae": 1,
+            "initialSl": 204,
+            "trailPct": 1,
+            "peak": 197,
+            "placedAt": 1800000,
+            "tags": [
+                "breakout"
+            ],
+            "note": "late entry",
+            "methodId": "m_1",
+            "closeTime": 9000000,
+            "exit": 201,
+            "outcome": "sl"
+        },
+        {
+            "id": "t3",
+            "symbol": "BTCUSDT",
+            "timeframe": "60",
+            "side": "long",
+            "entry": 100,
+            "sl": 99,
+            "tp": 103,
+            "openTime": 10800000,
+            "pip": 0.01,
+            "mfe": 1,
+            "mae": 0.5,
+            "closeTime": 14400000,
+            "exit": 100.5,
+            "outcome": "manual"
+        }
+    ],
+    "orders": [
+        {
+            "id": "o1",
+            "symbol": "BTCUSDT",
+            "timeframe": "60",
+            "side": "long",
+            "entry": 95,
+            "sl": 94,
+            "tp": 99,
+            "pip": 0.01,
+            "placedAt": 3600000,
+            "endedAt": 7200000,
+            "outcome": "cancelled",
+            "reason": "user"
+        },
+        {
+            "id": "o2",
+            "symbol": "BTCUSDT",
+            "timeframe": "60",
+            "side": "short",
+            "entry": 110,
+            "sl": 111,
+            "tp": 105,
+            "pip": 0.01,
+            "trailPct": 2,
+            "placedAt": 3600000,
+            "endedAt": 7200000,
+            "outcome": "unfilled",
+            "reason": "replay"
+        }
+    ],
+    "windows": {},
+    "images": {},
+    "methods": [
+        {
+            "id": "m_1",
+            "name": "Breakout",
+            "createdAt": 1
+        }
+    ]
+}

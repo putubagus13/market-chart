@@ -179,3 +179,54 @@ describe('methodSummary', () => {
         expect(methodSummary([])).toEqual({ total: 0, winRate: 0, netR: 0 });
     });
 });
+
+describe('method accounts', () => {
+    it('keeps valid account settings only, through restore and import', () => {
+        const book = new MethodBook();
+        const { id } = added(book, 'S&R');
+        book.setAccount(id, { startBalance: 5000 });
+        book.setAccount(id, { startBalance: -1, feeRate: 2 });
+        expect(book.accountOf(id)).toEqual({ startBalance: 5000 });
+        const restored = new MethodBook();
+        restored.restore(book.toJSON());
+        expect(restored.accountOf(id)).toEqual({ startBalance: 5000 });
+        const imported = new MethodBook();
+        imported.importMethods(book.methods);
+        expect(imported.accountOf(id)).toEqual({ startBalance: 5000 });
+    });
+
+    it('drops a bad account and keeps the method', () => {
+        const book = new MethodBook();
+        book.restore({ methods: [{ id: 'm_a', name: 'A', createdAt: 1, account: { startBalance: 'lots' } }, { id: 'm_b', name: 'B', createdAt: 1, account: 7 }] });
+        expect(book.methods).toHaveLength(2);
+        expect(book.methods.some((m) => 'account' in m)).toBe(false);
+        expect(book.accountOf('m_a')).toEqual({});
+    });
+
+    it('holds an account for "No method" too, which a restore replaces', () => {
+        const book = new MethodBook();
+        const heard = vi.fn();
+        book.subscribe(heard);
+        book.setAccount(null, { startBalance: 2500, estimateRisk: 40 });
+        expect(book.accountOf(null)).toEqual({ startBalance: 2500, estimateRisk: 40 });
+        expect(heard).toHaveBeenCalledTimes(1);
+        book.restoreDefaultAccount({ feeRate: 0.1 });
+        expect(book.accountOf(null)).toEqual({ feeRate: 0.1 });
+        book.restoreDefaultAccount(undefined);
+        expect(book.accountOf(null)).toEqual({});
+    });
+
+    it('returns a setting to its default when it is cleared', () => {
+        const book = new MethodBook();
+        const { id } = added(book, 'S&R');
+        book.setAccount(id, { startBalance: 5000, estimateRisk: 40 });
+        book.setAccount(id, { estimateRisk: undefined });
+        expect(book.accountOf(id)).toEqual({ startBalance: 5000 });
+    });
+
+    it('ignores an unknown method', () => {
+        const book = new MethodBook();
+        book.setAccount('m_none', { startBalance: 5000 });
+        expect(book.accountOf('m_none')).toEqual({});
+    });
+});

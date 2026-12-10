@@ -90,11 +90,13 @@ import { ARCHIVE_FORMAT, ARCHIVE_VERSION, DATASET_SCHEMA, MAX_IMAGE_CHARS, TRADE
 
 const trade = (over: Partial<SimTrade> = {}): SimTrade => ({
     id: 'a', symbol: 'BTC', timeframe: '60', side: 'long', entry: 100, sl: 95, tp: 120, openTime: 12, pip: 1, mfe: 20, mae: 5,
-    initialSl: 90, trailPct: 1, peak: 121, placedAt: 10, tags: ['x'], note: 'n', methodId: 'm1', closeTime: 15, exit: 95, outcome: 'sl', ...over,
+    initialSl: 90, trailPct: 1, peak: 121, placedAt: 10, tags: ['x'], note: 'n', methodId: 'm1', closeTime: 15, exit: 95, outcome: 'sl',
+    // At 20x the margin lost equals the price distance, so the liquidated sample still reads -0.5R.
+    notional: 1000, leverage: 20, feeRate: 0.05, liquidated: true, ...over,
 });
 const order = (over: Partial<SimOrderRecord> = {}): SimOrderRecord => ({
     id: 'o', symbol: 'BTC', timeframe: '60', side: 'short', entry: 100, sl: 110, tp: 80, pip: 1, trailPct: 2,
-    placedAt: 10, endedAt: 14, outcome: 'cancelled', reason: 'user', tags: ['y'], note: 'm', methodId: 'm1', ...over,
+    placedAt: 10, endedAt: 14, outcome: 'cancelled', reason: 'user', tags: ['y'], note: 'm', methodId: 'm1', notional: 500, leverage: 5, feeRate: 0, ...over,
 });
 const lastTime = (w: Candle[]): number => w[w.length - 1]![0];
 const win = (from: number, to: number): Candle[] => Array.from({ length: to - from + 1 }, (_, i) => candle(from + i));
@@ -102,7 +104,7 @@ const PNG = 'data:image/png;base64,AAAA';
 const WEBP = 'data:image/webp;base64,BBBB';
 
 function fullInput() {
-    const trades = [trade(), trade({ id: 'b', tags: undefined, note: undefined, initialSl: undefined, trailPct: undefined, peak: undefined, placedAt: undefined, closeTime: 20, exit: 120, outcome: 'tp' }), trade({ id: 'c', closeTime: 30, exit: 101, outcome: 'manual' })];
+    const trades = [trade(), trade({ id: 'b', tags: undefined, note: undefined, initialSl: undefined, trailPct: undefined, peak: undefined, placedAt: undefined, closeTime: 20, exit: 120, outcome: 'tp', notional: undefined, leverage: undefined, feeRate: undefined, liquidated: undefined }), trade({ id: 'c', closeTime: 30, exit: 101, outcome: 'manual', liquidated: undefined })];
     for (const t of trades) for (const k of Object.keys(t) as Array<keyof SimTrade>) if (t[k] === undefined) delete t[k];
     return {
         trades, orders: [order(), order({ id: 'p', outcome: 'unfilled', reason: 'replay' })],

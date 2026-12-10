@@ -17,6 +17,7 @@ import { afterPaint, captureShot } from './trade-shot';
 import { LOOKBACK_BARS, contextWindow, toCandle } from './trade-window';
 import { cleanNote, parseTags } from './trade-labels';
 import { buildBackup, buildDataset, parseBackup } from './trade-archive';
+import { extrasOf } from './sim-storage';
 import { downloadText } from './download';
 import { TEXT } from './sim-text';
 
@@ -114,6 +115,8 @@ export class SimSession {
     /** The drawing of each open trade. */
     private readonly drawingOf = new Map<string, DrawingRef>();
     private latest: OHLCV | null = null;
+    /** The newest revealed bar of each market this replay has shown, keyed by `marketKey`. */
+    private readonly lastOf = new Map<string, OHLCV>();
     /** The newest bar the chart delivered, as the user saw it: a bar still forming differs from the provider's finished one. */
     private seenBar: OHLCV | null = null;
     private tick = 0;
@@ -193,9 +196,19 @@ export class SimSession {
         return replayOf(this.ctx)?.state.active ?? false;
     }
 
-    /** The last bar the replay showed: open trades are valued at its close. */
+    /** The last bar the replay showed, of whatever market the chart was on. */
     get lastBar(): OHLCV | null {
         return this.latest;
+    }
+
+    /** The last bar the replay showed of `symbol`: its positions are valued, moved and closed at this price. */
+    lastBarOf(symbol: string): OHLCV | null {
+        return this.lastOf.get(this.marketKey(symbol)) ?? null;
+    }
+
+    /** One key per market, as the history filter groups them: `binance:BTCUSDT` and `BTCUSDT` are one. */
+    private marketKey(symbol: string): string {
+        return this.current?.data.canonicalSymbol?.(symbol) ?? symbol;
     }
 
     /** Price decimals of the market the draft is on. */
@@ -290,6 +303,7 @@ export class SimSession {
         this.latest = bar;
         this.seenBar = bar;
         const { symbol = '', timeframe = '' } = chart.market;
+        this.lastOf.set(this.marketKey(symbol), bar);
         // The candle joins the windows first, so the bar that closes a trade is in its window.
         this.evidence.append(symbol, timeframe, toCandle(bar));
         const done = this.engine.onBar(symbol, timeframe, bar);
@@ -323,6 +337,7 @@ export class SimSession {
         this.drawingOf.clear();
         this.cancelDraft();
         this.latest = null;
+        this.lastOf.clear();
         this.seenBar = null;
         const count = dropped.length + waiting.length;
         if (count) this.ctx.toast(this.ctx.i18n.t(TEXT.cancelledToast, { count }), 'info');
@@ -370,8 +385,10 @@ export class SimSession {
      */
     private async finishTrade(trade: SimTrade, ref: DrawingRef | undefined): Promise<void> {
         const saved = this.evidence.finish(trade.id);
+        // A picture of another market would be no record of this trade.
+        const onChart = this.marketKey(this.current?.market.symbol ?? '') === this.marketKey(trade.symbol);
         try {
-            await this.shoot(trade.id, 'close');
+            if (onChart) await this.shoot(trade.id, 'close');
             await saved;
         } finally {
             this.dropDrawing(ref);
@@ -398,12 +415,13 @@ export class SimSession {
         this.cancelDraft();
         const { symbol = '', timeframe = '' } = chart.market;
         const bars = this.withSeen(await barsUpTo(chart, symbol, timeframe, cursor, ATR_BARS + 1).catch(() => [] as OHLCV[]), this.seenBar);
-        const last = bars[bars.length - 1] ?? this.latest;
+        const last = bars[bars.length - 1] ?? this.lastBarOf(symbol);
         if (!last) {
             this.ctx.toast(this.ctx.i18n.t(TEXT.noPrice), 'error');
             return;
         }
         this.latest = last;
+        this.lastOf.set(this.marketKey(symbol), last);
         const info = await chart.data.symbolInfo(symbol).catch(() => undefined);
         const mintick = typeof info?.mintick === 'number' && info.mintick > 0 ? info.mintick : undefined;
         this.places = priceDecimals(last.close, mintick);
@@ -534,7 +552,8 @@ export class SimSession {
 
     /** Tighten a running trade's stop; the reason is shown when it is refused. */
     moveStop(id: string, sl: number): StopMove {
-        const last = this.latest;
+        const trade = this.engine.openTrades.find((t) => t.id === id);
+        const last = trade ? this.lastBarOf(trade.symbol) : null;
         if (!last) return 'unknown';
         const result = this.engine.moveStop(id, sl, last.close);
         if (result === 'loosens') this.ctx.toast(this.ctx.i18n.t(TEXT.stopLoosens), 'error');
@@ -612,7 +631,8 @@ export class SimSession {
     }
 
     closeTrade(id: string): void {
-        const last = this.latest;
+        const open = this.engine.openTrades.find((t) => t.id === id);
+        const last = open ? this.lastBarOf(open.symbol) : null;
         if (!last) return;
         const trade = this.engine.close(id, last.close, last.time);
         if (trade) {
@@ -624,7 +644,10 @@ export class SimSession {
 
     /** Delete every closed trade and every order that never filled. */
     clearHistory(): void {
+        // The copy of what an earlier release saved goes with the records it copies.
+        delete extrasOf(this.ctx).original;
         this.engine.clearHistory();
+        this.ctx.stateChanged();
     }
 
     // ── methods ────────────────────────────────────────────────
@@ -729,7 +752,7 @@ export class SimSession {
     async exportBackup(): Promise<void> {
         const { history, orderLog } = this.engine;
         const data = await this.evidence.read([...history, ...orderLog].map((x) => x.id));
-        const backup = buildBackup({ trades: history, orders: orderLog, pipSizes: this.pips.toJSON(), windows: data.windows, images: data.images, includeImages: this.includeShots, now: Date.now(), methods: this.methods.methods });
+        const backup = buildBackup({ trades: history, orders: orderLog, pipSizes: this.pips.toJSON(), windows: data.windows, images: data.images, includeImages: this.includeShots, now: Date.now(), methods: this.methods.methods, account: this.methods.accountOf(null) });
         this.download(`vela-trades-${stamp()}.json`, JSON.stringify(backup), 'application/json');
     }
 
@@ -750,6 +773,7 @@ export class SimSession {
         }
         const { backup } = parsed;
         this.methods.importMethods(backup.methods ?? []); // before the trades, so their methods exist when they land
+        if (backup.account && !Object.keys(this.methods.accountOf(null)).length) this.methods.restoreDefaultAccount(backup.account);
         const held = (): Set<string> => new Set([...this.engine.history, ...this.engine.orderLog].map((x) => x.id));
         const before = held();
         const counts = this.engine.importRecords({ trades: backup.trades, orders: backup.orders });

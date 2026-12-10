@@ -574,7 +574,7 @@ describe('the journal pages', () => {
         expect(downloads[0]!.filename).toMatch(/^vela-dataset-\d{4}-\d{2}-\d{2}\.jsonl$/);
         const rows = downloads[0]!.text.trimEnd().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
         expect(rows.map((r) => r.id)).toEqual([id, t.engine.orderLog[0]!.id]);
-        expect(rows[0]).toEqual(expect.objectContaining({ schema: 1, tags: ['breakout'], note: 'plan', outcome: 'tp' }));
+        expect(rows[0]).toEqual(expect.objectContaining({ schema: 2, tags: ['breakout'], note: 'plan', outcome: 'tp' }));
         expect(rows[1]).toEqual(expect.objectContaining({ outcome: 'cancelled', result_r: null }));
     });
 
@@ -1290,5 +1290,55 @@ describe('filtering the history: one market written two ways', () => {
         [...t.host.querySelectorAll<HTMLElement>('.vela-sim-tabs [role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
         t.view.setHistoryFilter({ symbol: 'BINANCE:BTCUSDT' });
         expect(t.host.querySelectorAll('.vela-sim-page .vela-sim-trade[data-trade]').length).toBe(2);
+    });
+});
+
+describe('a position after the chart moves to another market', () => {
+    afterEach(() => document.body.replaceChildren());
+
+    type Sim = Awaited<ReturnType<typeof running>>;
+    /** The replay carries on while the chart shows ETHUSDT, around 2000. */
+    function moveToEth(t: Sim): void {
+        (t.chart.market as { symbol: string }).symbol = 'ETHUSDT';
+        t.emitChart('market:changed');
+        t.emitChart('bar', { time: bars[19]!.time + 2 * HOUR, open: 2000, high: 2001, low: 1999, close: 2000, volume: 1 });
+    }
+
+    it("closes a position at its own symbol's price after the chart moves to another", async () => {
+        const t = setup();
+        await t.view.openDraft('long');
+        t.view.placeDraft();
+        const id = t.engine.openTrades[0]!.id;
+        (t.chart.market as { symbol: string }).symbol = 'ETHUSDT';
+        t.emitChart('market:changed');
+        t.emitChart('bar', { time: bars[19]!.time + HOUR, open: 2000, high: 2001, low: 1999, close: 2000, volume: 1 });
+        t.view.closeTrade(id);
+        expect(t.engine.history[0]!.exit).toBe(LAST_CLOSE);
+    });
+
+    it('keeps the open result at its own price', async () => {
+        const t = await running();
+        const card = (): string => t.host.querySelector('.vela-sim-positions[data-kind="open"] .vela-sim-trade')!.textContent!;
+        const before = card();
+        moveToEth(t);
+        expect(card()).toBe(before);
+    });
+
+    it("checks a new stop against its own symbol's price", async () => {
+        const t = await running();
+        moveToEth(t);
+        expect(t.view.moveStop(t.id, 103.5)).toBe('past-price'); // above BTC's 103
+        expect(t.view.moveStop(t.id, 101)).toBe('moved'); // below it, though far under ETH's price
+    });
+
+    it('takes no closing screenshot of another market', async () => {
+        const t = await running();
+        await flush();
+        moveToEth(t);
+        t.view.closeTrade(t.id);
+        await flush();
+        expect(await t.store.getShot(t.id, 'close')).toBeFalsy();
+        expect(await t.store.getShot(t.id, 'open')).toBe(SHOT);
+        expect(t.removed).toContain('d0'); // its drawing still goes
     });
 });

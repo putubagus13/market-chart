@@ -1,6 +1,9 @@
 // The trading simulator's order book: market orders with a stop loss and a take profit,
 // closed by the bars a replay reveals. Pure data — no DOM, no chart.
 import { MAX_NOTE_LENGTH, isMethodId, isTags } from './trade-labels';
+import { isLeverage, liquidationPrice, sanitizeMoney } from './money';
+
+export { sanitizeMoney };
 
 export type TradeSide = 'long' | 'short';
 /** How a trade ended: its take profit, its stop loss, or the user. */
@@ -35,6 +38,13 @@ export interface SimTrade {
     note?: string;
     /** The trading method the order was placed under (see methods.ts); absent for none. */
     methodId?: string;
+    /** Position value in USD at entry. With a valid leverage and fee rate, the trade counts in money. */
+    notional?: number;
+    leverage?: number;
+    /** Fee per side in percent of the position value, as the account had it at placement. */
+    feeRate?: number;
+    /** The trade left at its liquidation price. Its `outcome` stays `'sl'`, which earlier releases read. */
+    liquidated?: true;
     closeTime?: number;
     exit?: number;
     outcome?: TradeOutcome;
@@ -61,6 +71,9 @@ export interface SimOrderRecord {
     tags?: string[];
     note?: string;
     methodId?: string;
+    notional?: number;
+    leverage?: number;
+    feeRate?: number;
 }
 
 export interface BarLike {
@@ -84,6 +97,10 @@ export interface OpenOrder {
     note?: string;
     /** The trading method this order is placed under; the trade it becomes keeps it. */
     methodId?: string;
+    /** The size of the order in money (see `SimTrade`); the trade it becomes keeps all three. */
+    notional?: number;
+    leverage?: number;
+    feeRate?: number;
 }
 
 /** The stop a trade was placed with (saved trades from before stops moved have only `sl`). */
@@ -136,6 +153,8 @@ export function plannedRR(t: Pick<SimTrade, 'entry' | 'sl' | 'initialSl' | 'tp'>
 export function resultR(t: SimTrade): number {
     const risk = riskOf(t);
     if (t.exit === undefined || risk <= 0) return 0;
+    // A liquidation loses the whole margin: the price distance of the margin, as a share of the risk.
+    if (t.liquidated && isLeverage(t.leverage)) return -(t.entry / t.leverage) / risk;
     return ((t.exit - t.entry) * dir(t.side)) / risk;
 }
 
@@ -152,15 +171,28 @@ export function validLevels(o: Pick<OpenOrder, 'side' | 'entry' | 'sl' | 'tp'>):
     return (o.tp - o.entry) * d > 0 && (o.entry - o.sl) * d > 0;
 }
 
-/** Whether the bar reaches the trade's stop. */
-function stopReached(t: SimTrade, bar: BarLike): boolean {
-    return t.side === 'long' ? bar.low <= t.sl : bar.high >= t.sl;
+/**
+ * Where a trade leaves against itself: its stop, or its liquidation price when the price reaches
+ * that first. A stop on the liquidation price is a liquidation.
+ */
+export function adverseLevel(t: SimTrade): { price: number; liquidated: boolean } {
+    if (!isLeverage(t.leverage)) return { price: t.sl, liquidated: false };
+    const price = liquidationPrice(t.side, t.entry, t.leverage);
+    const stopIsBeyond = (price - t.sl) * dir(t.side) >= -t.entry * 1e-9;
+    return stopIsBeyond ? { price, liquidated: true } : { price: t.sl, liquidated: false };
 }
 
-/** The trade closed at its stop by `bar`. The bar's favorable extreme may have come after the stop, so it
+/** Whether the bar reaches the trade's stop or liquidation price. */
+function adverseReached(t: SimTrade, bar: BarLike): boolean {
+    const { price } = adverseLevel(t);
+    return t.side === 'long' ? bar.low <= price : bar.high >= price;
+}
+
+/** The trade closed against itself by `bar`. The bar's favorable extreme may have come after that, so it
  *  does not count; a stop tightened into profit risks nothing against the entry. */
 function stopped(t: SimTrade, bar: BarLike): SimTrade {
-    return { ...t, mae: Math.max(t.mae, Math.max(0, (t.entry - t.sl) * dir(t.side))), closeTime: bar.time, exit: t.sl, outcome: 'sl' };
+    const { price, liquidated } = adverseLevel(t);
+    return { ...t, mae: Math.max(t.mae, Math.max(0, (t.entry - price) * dir(t.side))), closeTime: bar.time, exit: price, outcome: 'sl', ...(liquidated ? { liquidated: true as const } : {}) };
 }
 
 export class SimulationEngine {
@@ -212,7 +244,7 @@ export class SimulationEngine {
         const done: SimTrade[] = [];
         let touched = false;
         // A pending order fills at its price when a later bar reaches it. The bar that fills it can
-        // close it only at its stop: it does not say whether the fill or the target came first.
+        // close it only against itself: it does not say whether the fill or the target came first.
         const filled: SimTrade[] = [];
         const waiting = this.pending.filter((p) => {
             if (p.symbol !== symbol || p.timeframe !== timeframe || bar.time <= p.openTime) return true;
@@ -229,7 +261,7 @@ export class SimulationEngine {
             this.pending = waiting;
             for (const t of filled) {
                 for (const cb of [...this.fillListeners]) cb(t);
-                if (stopReached(t, bar)) done.push(stopped(t, bar));
+                if (adverseReached(t, bar)) done.push(stopped(t, bar));
                 else this.open = [...this.open, t];
             }
         }
@@ -240,7 +272,7 @@ export class SimulationEngine {
             const favorable = Math.max(0, ((t.side === 'long' ? bar.high : bar.low) - t.entry) * d);
             const adverse = Math.max(0, (t.entry - (t.side === 'long' ? bar.low : bar.high)) * d);
             const tpHit = t.side === 'long' ? bar.high >= t.tp : bar.low <= t.tp;
-            if (stopReached(t, bar)) {
+            if (adverseReached(t, bar)) {
                 const c = stopped(t, bar);
                 done.push(c);
                 return c;
@@ -473,8 +505,8 @@ export class SimulationEngine {
     restoreHistory(payload: unknown): void {
         const saved = payload as { trades?: unknown; orders?: unknown } | null;
         if (!Array.isArray(saved?.trades)) return;
-        this.closed = saved.trades.filter(isClosedTrade).map((t) => ({ ...t }));
-        this.log = Array.isArray(saved.orders) ? saved.orders.filter(isOrderRecord).map((r) => ({ ...r })) : [];
+        this.closed = saved.trades.filter(isClosedTrade).map((t) => sanitizeMoney(t));
+        this.log = Array.isArray(saved.orders) ? saved.orders.filter(isOrderRecord).map((r) => sanitizeMoney(r)) : [];
         this.emit();
     }
 
@@ -507,8 +539,9 @@ const validNote = (x: unknown): boolean => x === undefined || (typeof x === 'str
 
 /** The order as the log keeps it once it ends without filling. */
 function recordOf(order: PendingOrder, outcome: OrderEnd, reason: OrderEndReason, endedAt: number): SimOrderRecord {
-    const { id, symbol, timeframe, side, entry, sl, tp, pip, trailPct, tags, note, methodId } = order;
-    return { id, symbol, timeframe, side, entry, sl, tp, pip, placedAt: order.openTime, endedAt, outcome, reason, ...(trailPct !== undefined ? { trailPct } : {}), ...(tags ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
+    const { id, symbol, timeframe, side, entry, sl, tp, pip, trailPct, tags, note, methodId, notional, leverage, feeRate } = order;
+    const money = { ...(notional !== undefined ? { notional } : {}), ...(leverage !== undefined ? { leverage } : {}), ...(feeRate !== undefined ? { feeRate } : {}) };
+    return { id, symbol, timeframe, side, entry, sl, tp, pip, placedAt: order.openTime, endedAt, outcome, reason, ...money, ...(trailPct !== undefined ? { trailPct } : {}), ...(tags ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
 }
 
 /** Whether `v` has the shape of a saved closed trade (untrusted input: files and storage). */
