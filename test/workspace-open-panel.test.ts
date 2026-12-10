@@ -47,6 +47,25 @@ describe('openPanel', () => {
         ws.destroy();
     });
 
+    it('boots with a saved panel that docks a strip of its own', () => {
+        const stored = encodeState({ version: 1, layout: '1', panels: { open: 'vela.tradingSim' }, charts: [{ id: 'c1', symbol: 'BTCUSDT', timeframe: '60' }] } as never);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const ws = new VelaWorkspace(host, { layout: '1', persist: 'k', storage: { get: () => stored, set: () => {} } } as never);
+        expect(openId(ws)).toBe('vela.tradingSim');
+        expect(host.querySelector('.vela-ws-strips .vela-sim-dock')).not.toBeNull();
+        ws.destroy();
+    });
+
+    it("stands the simulator's panel full height, beside its dock", () => {
+        const host = document.createElement('div');
+        document.body.append(host);
+        const ws = new VelaWorkspace(host, { layout: '1', openPanel: 'vela.tradingSim' } as never);
+        expect(host.querySelector('.vela-ws-column .vela-sim')).not.toBeNull();
+        expect(host.querySelector('.vela-ws-column .vela-sim-dock')).toBeNull();
+        ws.destroy();
+    });
+
     it('ignores a panel that does not exist, leaving the dock as it was', () => {
         const ws = mount({ openPanel: 'no-such-panel' });
         expect(openId(ws)).toBeNull();

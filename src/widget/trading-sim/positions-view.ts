@@ -1,20 +1,23 @@
-// The cards of what is live: running trades with their stop controls, or orders waiting for a price.
+// The table of what is live: running trades with their stop controls, or orders waiting for a price.
 import { createButton } from '@luxalgo/vela-ui/button';
 import { createInput } from '@luxalgo/vela-ui/input';
 import { createSwitch } from '@luxalgo/vela-ui/switch';
-import type { MessageLike } from '../../core/i18n/types';
 import type { WidgetContext } from '../contributions';
 import { priceDecimals } from '../price-decimals';
+import { liquidationPrice, marginOf, moneyFields, netPnl } from './money';
 import { parsePositiveNumber } from './parse-number';
-import { plannedRR, type PendingOrder, type SimTrade } from './sim-engine';
-import { fmtNum, fmtPrice, labelRow, note, sideLabel, tradeCard } from './sim-dom';
+import { plannedRR, resultR, type PendingOrder, type SimTrade } from './sim-engine';
+import { cell, entryBody, fmtNum, fmtPrice, labelRow, levelsCell, marketCell, moneyText, note, orderTable, resultInR, tradeFacts } from './sim-dom';
 import type { SimSession } from './sim-session';
-import { TEXT, kindLabel } from './sim-text';
+import { TEXT, fmtMoney, kindLabel } from './sim-text';
+import { formatTags } from './trade-labels';
 
 export class PositionsView {
     readonly el: HTMLElement;
-    /** A render was skipped while the user typed in a card. */
+    /** A render was skipped while the user typed in a row's details. */
     private dirty = false;
+    /** The rows whose details are open, by trade or order id. */
+    private readonly expanded = new Set<string>();
 
     constructor(
         private readonly ctx: WidgetContext,
@@ -43,32 +46,64 @@ export class PositionsView {
         this.dirty = false;
         this.el.replaceChildren();
         const { pendingOrders, openTrades } = this.session.engine;
-        if (this.kind === 'pending') {
-            if (pendingOrders.length) this.group(TEXT.pendingTitle, pendingOrders.map((o) => this.pendingCard(o)));
-        } else if (openTrades.length) {
-            this.group(TEXT.openTitle, openTrades.map((t) => this.openCard(t)));
-        } else if (!pendingOrders.length) {
-            this.el.append(note(this.ctx, TEXT.noPositions));
+        const pending = this.kind === 'pending';
+        const rows = pending ? pendingOrders.map((o) => this.pendingRow(o)) : openTrades.map((t) => this.openRow(t));
+        if (!rows.length) {
+            this.el.append(note(this.ctx, pending ? TEXT.noPending : TEXT.noPositions));
+            return;
         }
+        const table = orderTable(
+            this.ctx,
+            pending
+                ? [TEXT.colPosition, TEXT.limitPrice, TEXT.colLevels, TEXT.colRr, TEXT.colSize]
+                : [TEXT.colPosition, TEXT.colResult, TEXT.colEntryPrice, TEXT.colLevels, TEXT.colSize, TEXT.colLiq],
+        );
+        table.append(...rows);
+        this.el.append(table);
     }
 
     destroy(): void {
         this.el.remove();
     }
 
-    private group(title: MessageLike, cards: HTMLElement[]): void {
+    private openRow(trade: SimTrade): HTMLTableSectionElement {
+        const ctx = this.ctx;
         const doc = this.el.ownerDocument;
-        const list = Object.assign(doc.createElement('div'), { className: 'vela-sim-list' });
-        list.append(...cards);
-        this.el.append(Object.assign(doc.createElement('h4'), { className: 'vela-sim-group', textContent: this.ctx.i18n.t(title) }), list);
+        const price = this.session.lastBarOf(trade.symbol)?.close ?? trade.entry;
+        const valued = { ...trade, exit: price };
+        const decimals = priceDecimals(trade.entry, trade.pip);
+        const at = (v: number): string => fmtPrice(ctx, v, decimals);
+        const size = moneyFields(trade);
+        const net = size ? moneyText(ctx, netPnl({ side: trade.side, entry: trade.entry, ...size }, price)) : null;
+        const cells = [
+            marketCell(ctx, trade.side, trade.side === 'long' ? TEXT.long : TEXT.short, trade, size?.leverage, this.about(trade)),
+            cell(doc, 'result', net, resultInR(ctx, resultR(valued))),
+            cell(doc, 'entry', at(trade.entry), at(price)),
+            levelsCell(doc, at(trade.tp), at(trade.sl)),
+            this.sizeCell(trade),
+            cell(doc, 'liq', size && size.leverage > 1 ? at(liquidationPrice(trade.side, trade.entry, size.leverage)) : '\u2014'),
+        ];
+        const close = createButton({ text: ctx.i18n.t(TEXT.close), size: 'xs', variant: 'outline', onClick: () => this.session.closeTrade(trade.id) }).el;
+        const body = entryBody(ctx, trade.id, this.expanded, cells, [close], [
+            ...this.stopControls(trade, decimals),
+            labelRow(ctx, this.session, trade.id, trade.tags, trade.note, trade.methodId),
+            tradeFacts(ctx, this.session, trade, valued),
+        ]);
+        body.dataset.trade = trade.id;
+        return body;
     }
 
-    private openCard(trade: SimTrade): HTMLElement {
-        const close = createButton({ text: this.ctx.i18n.t(TEXT.close), size: 'xs', variant: 'outline', onClick: () => this.session.closeTrade(trade.id) }).el;
-        const card = tradeCard(this.ctx, this.session, trade, { ...trade, exit: this.session.lastBarOf(trade.symbol)?.close ?? trade.entry }, close);
-        card.append(...this.stopControls(trade, priceDecimals(trade.entry, trade.pip)));
-        card.append(labelRow(this.ctx, this.session, trade.id, trade.tags, trade.note, trade.methodId));
-        return card;
+    /** What the first cell says under the market: the trailing stop, the tags and the note. */
+    private about(entry: { trailPct?: number; tags?: string[]; note?: string }): Array<string | undefined> {
+        const trail = entry.trailPct !== undefined ? this.ctx.i18n.t(TEXT.trailSub, { pct: String(entry.trailPct) }) : undefined;
+        return [trail, formatTags(entry.tags), entry.note];
+    }
+
+    /** The position's value and the margin it holds. */
+    private sizeCell(entry: SimTrade | PendingOrder): HTMLTableCellElement {
+        const size = moneyFields(entry);
+        const doc = this.el.ownerDocument;
+        return size ? cell(doc, 'size', fmtMoney(this.ctx, size.notional), fmtMoney(this.ctx, marginOf(size.notional, size.leverage))) : cell(doc, 'size', '\u2014');
     }
 
     /** The stop controls of a running trade: a stop price, break-even, and the trailing stop. */
@@ -108,23 +143,21 @@ export class PositionsView {
         return [stopRow, trailRow];
     }
 
-    private pendingCard(order: PendingOrder): HTMLElement {
+    private pendingRow(order: PendingOrder): HTMLTableSectionElement {
+        const ctx = this.ctx;
         const doc = this.el.ownerDocument;
-        const tr = this.ctx.i18n;
-        const card = doc.createElement('div');
-        card.className = 'vela-sim-trade';
-        card.dataset.pending = order.id;
-        const title = doc.createElement('span');
-        title.className = 'vela-sim-trade-title';
-        title.append(sideLabel(this.ctx, order.side, kindLabel(order.side, order.kind)), ` ${order.symbol} · ${order.timeframe}`);
         const decimals = priceDecimals(order.entry, order.pip);
-        const price = (v: number): string => fmtPrice(this.ctx, v, decimals);
-        const entry = Object.assign(doc.createElement('span'), { className: 'vela-sim-num', textContent: price(order.entry) });
-        const cancel = createButton({ text: tr.t(TEXT.cancelOrder), size: 'xs', variant: 'outline', onClick: () => this.session.cancelPendingOrder(order.id) }).el;
-        const sub = Object.assign(doc.createElement('span'), { className: 'vela-sim-trade-sub' });
-        const trail = order.trailPct !== undefined ? ` · ${tr.t(TEXT.trailSub, { pct: String(order.trailPct) })}` : '';
-        sub.textContent = `SL ${price(order.sl)} · TP ${price(order.tp)} · 1:${fmtNum(this.ctx, plannedRR(order))}${trail}`;
-        card.append(title, entry, cancel, sub, labelRow(this.ctx, this.session, order.id, order.tags, order.note, order.methodId));
-        return card;
+        const at = (v: number): string => fmtPrice(ctx, v, decimals);
+        const cells = [
+            marketCell(ctx, order.side, kindLabel(order.side, order.kind), order, moneyFields(order)?.leverage, this.about(order)),
+            cell(doc, 'entry', at(order.entry)),
+            levelsCell(doc, at(order.tp), at(order.sl)),
+            cell(doc, 'rr', `1:${fmtNum(ctx, plannedRR(order))}`),
+            this.sizeCell(order),
+        ];
+        const cancel = createButton({ text: ctx.i18n.t(TEXT.cancelOrder), size: 'xs', variant: 'outline', onClick: () => this.session.cancelPendingOrder(order.id) }).el;
+        const body = entryBody(ctx, order.id, this.expanded, cells, [cancel], [labelRow(ctx, this.session, order.id, order.tags, order.note, order.methodId)]);
+        body.dataset.pending = order.id;
+        return body;
     }
 }

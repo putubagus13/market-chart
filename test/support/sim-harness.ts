@@ -101,13 +101,20 @@ function fakes(opts: SetupOptions) {
     const replayHandlers: Handlers = new Map();
     const replay = { state: { active: true, cursorTime: bars[19]!.time }, pause: () => {}, on: onFor(replayHandlers) };
     const toasts: Array<[string, string | undefined]> = [];
-    const ctx = { host, i18n: createTranslator({ locale: 'en' }), toast: (m: string, kind?: string) => toasts.push([m, kind]), stateChanged: () => {}, replay } as unknown as WidgetContext;
+    // The shell's strip area: docking appends, covering marks the strip, and calling the handle takes it out.
+    const dockStrip = (el: HTMLElement) => {
+        host.append(el);
+        return Object.assign(() => el.remove(), { cover: (on: boolean) => void el.toggleAttribute('data-vela-cover', on) });
+    };
+    const panelCalls: Array<[string, boolean | undefined]> = [];
+    const togglePanel = (id: string, open?: boolean): void => void panelCalls.push([id, open]);
+    const ctx = { host, i18n: createTranslator({ locale: 'en' }), toast: (m: string, kind?: string) => toasts.push([m, kind]), stateChanged: () => {}, replay, dockStrip, togglePanel } as unknown as WidgetContext;
     const engine = new SimulationEngine();
     const pips = new PipSizes();
     const store = opts.store ?? new MemoryEvidenceStore();
     const evidence = evidenceOf(ctx, store);
     const options: SessionOptions = { capture: opts.capture ?? (() => SHOT), paint: async () => {}, download: (filename, text, mime) => void opts.downloads?.push({ filename, text, mime }) };
-    const rest = { engine, pips, evidence, store, ctx, drawings: fake.drawings, toasts, host, chart: fake.chart, emitChart: fake.emit, emitReplay: emitFor(replayHandlers), lineSet: fake.lineSet, lineIds: fake.lineIds, lineOf: fake.lineOf };
+    const rest = { engine, pips, evidence, store, ctx, drawings: fake.drawings, toasts, host, chart: fake.chart, emitChart: fake.emit, emitReplay: emitFor(replayHandlers), lineSet: fake.lineSet, lineIds: fake.lineIds, lineOf: fake.lineOf, replay, panelCalls };
     return { rest, options };
 }
 
@@ -116,6 +123,7 @@ export function setup(opts: SetupOptions = {}) {
     const view = new TradingSimView(rest.ctx, rest.engine, rest.pips, rest.evidence, options);
     rest.host.append(view.el);
     view.bindChart(rest.chart);
+    view.onPanelOpen(); // as the shell does when the simulator's panel is first shown
     return { view, ...rest };
 }
 

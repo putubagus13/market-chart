@@ -6,14 +6,18 @@ import { createSwitch } from '@luxalgo/vela-ui/switch';
 import type { MessageLike } from '../../core/i18n/types';
 import type { WidgetContext } from '../contributions';
 import { priceDecimals } from '../price-decimals';
+import { balanceCurve, resolveAccount } from './account';
 import { pickTextFile } from './download';
 import { ALL, filterHistory, historySymbols, type HistoryFilter } from './history-filter';
 import { METHOD_TEXT, NO_METHOD } from './method-cards';
-import { plannedRR, type SimOrderRecord, type SimTrade } from './sim-engine';
-import { fmtNum, fmtPrice, labelRow, methodOptions, note, sideLabel, tradeCard } from './sim-dom';
+import { tradesOfMethod } from './methods';
+import { moneyFields } from './money';
+import { plannedRR, resultR, type SimOrderRecord, type SimTrade } from './sim-engine';
+import { cell, entryBody, fmtNum, fmtPrice, labelRow, levelsCell, marketCell, methodOptions, moneyText, note, orderTable, resultInR, tradeFacts } from './sim-dom';
 import type { SimSession } from './sim-session';
-import { TEXT } from './sim-text';
+import { TEXT, fmtMoney } from './sim-text';
 import type { ShotPair } from './trade-archive';
+import { formatTags } from './trade-labels';
 
 /** Menu entries for market keys: the ticker alone, or the ticker and its venue when two venues share it. */
 function symbolOptions(keys: readonly string[]): Array<{ value: string; label: string }> {
@@ -37,6 +41,8 @@ export class HistoryView {
     /** Bumped whenever the screenshot cache changes, so the signature sees it. */
     private shotRev = 0;
     private sig = '';
+    /** The rows whose details are open, by trade or order id. */
+    private readonly expanded = new Set<string>();
     private readonly off: () => void;
 
     /** `shown` says whether the view is on screen: screenshots are only read while it is. */
@@ -63,21 +69,22 @@ export class HistoryView {
         const tr = this.ctx.i18n;
         const doc = el.ownerDocument;
         const { engine, methods, pips, evidence } = this.session;
-        // Like the positions: a replay step must not rebuild the cards under the user's typing.
+        // Like the positions: a replay step must not rebuild the rows under the user's typing.
         const active = doc.activeElement;
         if (active instanceof HTMLInputElement && active.type !== 'checkbox' && el.contains(active)) {
             this.dirty = true;
             return;
         }
         this.dirty = false;
-        // A replay step changes nothing this view shows: rebuilding its cards (and their images) each bar is waste.
+        // A replay step changes nothing this view shows: rebuilding its rows (and their images) each bar is waste.
         // A filter on a symbol or a method that has nothing left (removed, deleted) falls back to everything.
         const allItems = [...engine.history, ...engine.orderLog];
         const keyOf = this.symbolKey();
         const symbols = historySymbols(allItems, keyOf);
         if (this.filter.symbol !== ALL && !symbols.includes(this.filter.symbol)) this.filter = { ...this.filter, symbol: ALL };
         if (this.filter.method !== ALL && this.filter.method !== NO_METHOD && !methods.has(this.filter.method)) this.filter = { ...this.filter, method: ALL };
-        const methodList = methods.methods.map((m) => [m.id, m.name]);
+        // The accounts are part of what is shown: a changed start balance moves every balance.
+        const methodList = [methods.accountOf(null), methods.methods.map((m) => [m.id, m.name, m.account])];
         const sig = JSON.stringify([engine.history, engine.orderLog, tr.locale, pips.toJSON(), this.confirmClear, this.session.includeShots, evidence.screenshots, this.shown(), this.shotRev, this.filter, methodList]);
         if (sig === this.sig && el.childElementCount > 0) return;
         this.sig = sig;
@@ -89,16 +96,12 @@ export class HistoryView {
             this.confirmClear = false;
             el.append(note(this.ctx, TEXT.noHistory));
         } else {
-            el.append(this.filters(symbols));
+            const after = this.balances();
+            const filters = this.filters(symbols);
+            if (trades.some((t) => after.get(t.id)?.rough)) filters.append(note(this.ctx, METHOD_TEXT.estimated, 'vela-sim-estimate'));
+            el.append(filters);
             if (!trades.length && !records.length) el.append(note(this.ctx, TEXT.historyNoMatch));
-            const group = (title: MessageLike | null, cards: HTMLElement[]): void => {
-                if (title) el.append(Object.assign(doc.createElement('h4'), { className: 'vela-sim-group', textContent: tr.t(title) }));
-                const list = Object.assign(doc.createElement('div'), { className: 'vela-sim-list' });
-                list.append(...cards);
-                el.append(list);
-            };
-            if (trades.length) group(null, trades.map((t) => this.closedCard(t)));
-            if (records.length) group(TEXT.notFilledTitle, records.map((r) => this.recordCard(r)));
+            else el.append(this.table(trades.map((t) => this.closedRow(t, after.get(t.id))), records.map((r) => this.recordRow(r))));
         }
         el.append(this.footer(something));
     }
@@ -106,6 +109,20 @@ export class HistoryView {
     destroy(): void {
         this.off();
         this.el.remove();
+    }
+
+    /** What each closed trade did to its own method's account, and the balance it left, whatever is filtered. */
+    private balances(): Map<string, ReturnType<typeof balanceCurve>[number] & { rough: boolean }> {
+        const { engine, methods } = this.session;
+        const out = new Map<string, ReturnType<typeof balanceCurve>[number] & { rough: boolean }>();
+        for (const id of [null, ...methods.methods.map((m) => m.id)]) {
+            let rough = false; // a balance after an estimate is an estimate too
+            for (const point of balanceCurve(resolveAccount(methods.accountOf(id)), tradesOfMethod(engine.history, id, methods))) {
+                rough ||= point.estimated;
+                out.set(point.trade.id, { ...point, rough });
+            }
+        }
+        return out;
     }
 
     /** One key per market: the shell's canonical `PREFIX:TICKER`, so two spellings of one market group together. */
@@ -182,32 +199,70 @@ export class HistoryView {
         if (text !== null) await this.session.importText(text);
     }
 
-    private closedCard(trade: SimTrade): HTMLElement {
-        const remove = createButton({ icon: 'trash', size: 'icon-xs', variant: 'ghost', label: this.ctx.i18n.t(TEXT.remove), onClick: () => this.session.engine.removeFromHistory(trade.id) }).el;
-        const card = tradeCard(this.ctx, this.session, trade, trade, remove);
-        card.append(labelRow(this.ctx, this.session, trade.id, trade.tags, trade.note, trade.methodId));
-        const strip = this.shotStrip(trade.id);
-        if (strip) card.append(strip);
-        return card;
+    /** The closed trades, and under their own heading the orders that never filled. */
+    private table(trades: HTMLTableSectionElement[], records: HTMLTableSectionElement[]): HTMLTableElement {
+        const table = orderTable(this.ctx, [TEXT.colPosition, TEXT.colResult, TEXT.colEntryExit, TEXT.colOutcome, TEXT.colLevels, TEXT.colBalance]);
+        table.append(...trades);
+        if (records.length) {
+            const heading = table.createTBody().insertRow();
+            heading.className = 'vela-sim-group-row';
+            heading.append(Object.assign(this.el.ownerDocument.createElement('td'), { className: 'vela-sim-group-cell', colSpan: table.tHead!.rows[0]!.cells.length, textContent: this.ctx.i18n.t(TEXT.notFilledTitle) }));
+            table.append(...records);
+        }
+        return table;
     }
 
-    private recordCard(record: SimOrderRecord): HTMLElement {
+    private closedRow(trade: SimTrade, point: (ReturnType<typeof balanceCurve>[number] & { rough: boolean }) | undefined): HTMLTableSectionElement {
+        const ctx = this.ctx;
         const doc = this.el.ownerDocument;
+        const decimals = priceDecimals(trade.entry, trade.pip);
+        const at = (v: number): string => fmtPrice(ctx, v, decimals);
+        const trail = trade.trailPct !== undefined ? ctx.i18n.t(TEXT.trailSub, { pct: String(trade.trailPct) }) : undefined;
+        const cells = [
+            marketCell(ctx, trade.side, trade.side === 'long' ? TEXT.long : TEXT.short, trade, moneyFields(trade)?.leverage, [trail, formatTags(trade.tags), trade.note]),
+            cell(doc, 'result', point ? moneyText(ctx, point.net, point.estimated) : null, resultInR(ctx, resultR(trade))),
+            cell(doc, 'entry', at(trade.entry), trade.exit === undefined ? null : at(trade.exit)),
+            cell(doc, 'closed', this.closedBy(trade)),
+            levelsCell(doc, at(trade.tp), at(trade.sl)),
+            cell(doc, 'balance', point ? `${point.rough ? '\u2248 ' : ''}${fmtMoney(ctx, point.balance)}` : null),
+        ];
+        const remove = createButton({ icon: 'trash', size: 'icon-xs', variant: 'ghost', label: ctx.i18n.t(TEXT.remove), onClick: () => this.session.engine.removeFromHistory(trade.id) }).el;
+        const body = entryBody(ctx, trade.id, this.expanded, cells, [remove], [
+            labelRow(ctx, this.session, trade.id, trade.tags, trade.note, trade.methodId),
+            this.shotStrip(trade.id),
+            tradeFacts(ctx, this.session, trade, trade),
+        ]);
+        body.dataset.trade = trade.id;
+        return body;
+    }
+
+    /** What ended a trade: its target, its stop, the user, or a liquidation (which is saved as a stop). */
+    private closedBy(trade: SimTrade): string | HTMLElement | null {
         const tr = this.ctx.i18n;
-        const card = doc.createElement('div');
-        card.className = 'vela-sim-trade';
-        card.dataset.record = record.id;
-        const title = doc.createElement('span');
-        title.className = 'vela-sim-trade-title';
-        title.append(sideLabel(this.ctx, record.side, record.side === 'long' ? TEXT.long : TEXT.short), ` ${record.symbol} · ${record.timeframe}`);
+        if (trade.liquidated) return Object.assign(this.el.ownerDocument.createElement('span'), { className: 'vela-sim-badge', textContent: tr.t(TEXT.liquidated) });
+        if (!trade.outcome) return null;
+        return tr.t(trade.outcome === 'tp' ? TEXT.outcomeTp : trade.outcome === 'sl' ? TEXT.outcomeSl : TEXT.outcomeManual);
+    }
+
+    private recordRow(record: SimOrderRecord): HTMLTableSectionElement {
+        const ctx = this.ctx;
+        const doc = this.el.ownerDocument;
+        const tr = ctx.i18n;
         const decimals = priceDecimals(record.entry, record.pip);
-        const price = (v: number): string => fmtPrice(this.ctx, v, decimals);
-        const entry = Object.assign(doc.createElement('span'), { className: 'vela-sim-num', textContent: price(record.entry) });
+        const at = (v: number): string => fmtPrice(ctx, v, decimals);
+        const cells = [
+            marketCell(ctx, record.side, record.side === 'long' ? TEXT.long : TEXT.short, record, moneyFields(record)?.leverage, [formatTags(record.tags), record.note]),
+            cell(doc, 'result', '\u2014'),
+            cell(doc, 'entry', at(record.entry)),
+            cell(doc, 'closed', tr.t(record.outcome === 'cancelled' ? TEXT.outcomeCancelled : TEXT.outcomeUnfilled)),
+            levelsCell(doc, at(record.tp), at(record.sl)),
+            cell(doc, 'balance', '\u2014'),
+        ];
         const remove = createButton({ icon: 'trash', size: 'icon-xs', variant: 'ghost', label: tr.t(TEXT.removeOrder), onClick: () => this.session.engine.removeOrderRecord(record.id) }).el;
-        const sub = Object.assign(doc.createElement('span'), { className: 'vela-sim-trade-sub' });
-        sub.textContent = `SL ${price(record.sl)} · TP ${price(record.tp)} · 1:${fmtNum(this.ctx, plannedRR(record))} · ${tr.t(record.outcome === 'cancelled' ? TEXT.outcomeCancelled : TEXT.outcomeUnfilled)}`;
-        card.append(title, entry, remove, sub, labelRow(this.ctx, this.session, record.id, record.tags, record.note, record.methodId));
-        return card;
+        const rr = Object.assign(doc.createElement('div'), { className: 'vela-sim-facts', textContent: tr.t(TEXT.rrFact, { ratio: `1:${fmtNum(ctx, plannedRR(record))}` }) });
+        const body = entryBody(ctx, record.id, this.expanded, cells, [remove], [labelRow(ctx, this.session, record.id, record.tags, record.note, record.methodId), rr]);
+        body.dataset.record = record.id;
+        return body;
     }
 
     private forgetShots(id: string): void {
@@ -247,7 +302,7 @@ export class HistoryView {
                 this.shotsLoading.delete(id);
                 this.shotCache.set(id, images[id] ?? {});
                 this.shotRev += 1;
-                if (this.shotsLoading.size === 0) this.render(); // once, after the last card's screenshots are in
+                if (this.shotsLoading.size === 0) this.render(); // once, after the last row's screenshots are in
             });
         }
         return strip;

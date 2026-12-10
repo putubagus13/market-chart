@@ -136,6 +136,17 @@ describe('layout regions', () => {
         ws.destroy();
     });
 
+    it('keeps the plain layout until a column panel opens', () => {
+        const off = registerSidePanel({ id: 'test.col', title: 'Column', icon: 'pen', placement: 'column', mount: () => {} });
+        const { ws, root } = mountWorkspace();
+        const before = root.hasAttribute('data-vela-regions');
+        ws.context().togglePanel('test.col', true);
+        const after = root.hasAttribute('data-vela-regions');
+        ws.destroy();
+        off();
+        expect([before, after]).toEqual([false, true]);
+    });
+
     it("mounts a placement: 'column' panel in the column region, and chart panels in the chart row", () => {
         const offColumn = registerSidePanel({ id: 'test.col', title: 'Column', icon: 'pen', placement: 'column', mount: () => {} });
         const offChart = registerSidePanel({ id: 'test.row', title: 'Row', icon: 'pen', mount: () => {} });

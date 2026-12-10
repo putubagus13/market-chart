@@ -14,10 +14,11 @@ import { registerIcon, svg16 } from '@luxalgo/vela-ui/icons';
 import { createTabs } from '@luxalgo/vela-ui/tabs';
 import { SimulationEngine, type StopMove, type TradeSide } from './sim-engine';
 import { SimStatsView } from './sim-stats-view';
+import { SimDock, TRADING_SIM_PANEL } from './sim-dock';
 import { PipSizes } from './pip-sizes';
 import { createIndexedDbStore, type EvidenceStore } from './evidence-store';
 import { TradeEvidence } from './trade-evidence';
-import { SimSession, type SessionOptions } from './sim-session';
+import { SimSession, type SessionOptions, type SimPage } from './sim-session';
 import { SIM_CSS, SIM_STYLE_ID } from './sim-dom';
 import { OrderView } from './order-view';
 import { PositionsView } from './positions-view';
@@ -84,6 +85,8 @@ export class TradingSimView {
     private readonly openView: PositionsView;
     private readonly historyView: HistoryView;
     private readonly statsView: SimStatsView;
+    /** The account, positions, history and statistics, under the chart. */
+    readonly dock: SimDock;
 
     constructor(
         private readonly ctx: WidgetContext,
@@ -99,7 +102,7 @@ export class TradingSimView {
         this.el = doc.createElement('div');
         this.el.className = 'vela-sim';
         const page = (): HTMLElement => Object.assign(doc.createElement('div'), { className: 'vela-sim-page' });
-        const pages = { methods: page(), order: page(), positions: page(), history: page(), stats: page() };
+        const pages = { methods: page(), order: page() };
         // With methods to pick from, the panel opens on them; a first visit opens on the order form as before.
         this.tabs = createTabs({ items: this.tabItems(), defaultValue: this.methods.methods.length ? 'methods' : 'order', className: 'vela-sim-tabs', onValueChange: () => this.render() });
         for (const [value, el] of Object.entries(pages)) this.tabs.panel(value, el);
@@ -119,18 +122,31 @@ export class TradingSimView {
         });
         this.pendingView = new PositionsView(ctx, this.session, 'pending');
         this.openView = new PositionsView(ctx, this.session, 'open');
-        this.historyView = new HistoryView(ctx, this.session, () => this.tabs.value === 'history');
+        this.historyView = new HistoryView(ctx, this.session, () => this.dock.showing('history'));
+        this.dock = new SimDock(ctx, this.session, { positions: this.openView, pending: this.pendingView, history: this.historyView, stats: this.statsView });
         pages.methods.append(this.methodCards.el);
         pages.order.append(this.orderView.el);
-        pages.positions.append(this.pendingView.el, this.openView.el);
-        pages.history.append(this.historyView.el);
-        pages.stats.append(this.statsView.el);
         this.el.append(this.tabs.el, ...Object.values(pages));
         this.offs.push(
             this.session.subscribe(() => this.render()),
-            this.session.onShow((name) => this.tabs.setValue(name)),
+            this.session.onShow((name) => this.show(name)),
         );
         this.render();
+    }
+
+    /** The simulator's panel came into view: its dock comes with it. */
+    onPanelOpen(): void {
+        this.dock.open();
+    }
+
+    /** Bring the page an action asks for into view: the ticket here, the trades in the dock. */
+    private show(page: SimPage): void {
+        if (page === 'order') {
+            this.tabs.setValue(page);
+            return;
+        }
+        this.dock.open();
+        this.dock.showTab(page);
     }
 
     private tabItems() {
@@ -138,9 +154,6 @@ export class TradingSimView {
         return [
             { value: 'methods', label: tr.t(METHOD_TEXT.tabMethods), count: this.methods.methods.length || null },
             { value: 'order', label: tr.t(TEXT.tabOrder) },
-            { value: 'positions', label: tr.t(TEXT.tabPositions), count: this.engine.openTrades.length || null },
-            { value: 'history', label: tr.t(TEXT.tabHistory), count: this.engine.history.length || null },
-            { value: 'stats', label: tr.t(TEXT.tabStats) },
         ];
     }
 
@@ -225,6 +238,7 @@ export class TradingSimView {
 
     destroy(): void {
         this.session.destroy();
+        this.dock.destroy();
         this.statsView.destroy();
         this.methodCards.destroy();
         this.orderView.destroy();
@@ -240,17 +254,14 @@ export class TradingSimView {
         this.tabs.setItems(this.tabItems());
         this.methodCards.render(this.engine.history);
         this.orderView.render();
-        this.pendingView.render();
-        this.openView.render();
-        this.historyView.render();
-        this.statsView.render(this.engine.history, this.session.chart?.market.symbol ?? '', { book: this.methods, follow: this.methods.activeId ?? 'all' });
+        this.dock.render();
     }
 }
 
 let installed = false;
 
-/** The trading simulator's id in the side-panel dock (a host can unregister it to leave the simulator out). */
-export const TRADING_SIM_PANEL = 'vela.tradingSim';
+/** The id a host unregisters to leave the simulator out. */
+export { TRADING_SIM_PANEL };
 
 /** Register the trading simulator panel and its saved history. Idempotent. */
 export function installTradingSimulator(): void {
@@ -261,15 +272,17 @@ export function installTradingSimulator(): void {
         title: TEXT.title,
         icon: 'trade',
         order: 40,
-        width: 380, // five tabs (Methods … Stats) with their counts fit side by side
+        width: 380, // the order ticket reads comfortably
         resizable: true,
         minWidth: 340,
         maxWidth: 560,
+        placement: 'column', // full height: the dock under the chart must not squeeze the ticket
         mount(ctx, body) {
             const view = new TradingSimView(ctx, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx));
             body.append(view.el);
             return {
                 onChart: (chart) => view.bindChart(chart),
+                onOpen: () => view.onPanelOpen(),
                 destroy: () => view.destroy(),
             };
         },

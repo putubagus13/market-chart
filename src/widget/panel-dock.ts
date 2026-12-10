@@ -32,6 +32,9 @@ export interface PanelDockDeps {
     /** Where `placement: 'column'` panels mount — the shell's full-height column region.
      *  Absent: they mount with the others. */
     columnHost?(): HTMLElement;
+    /** A `placement: 'column'` panel is opening: the shell lays its region out. Not at registration, so a shell
+     *  whose column panels stay closed keeps its plain layout. */
+    columnShown?(): void;
 }
 
 /** A panel the SHELL owns and destroys — the dock only docks it. */
@@ -232,6 +235,7 @@ export class PanelDock {
                 this.pendingOpen = null; // the user chose a column; a stale restore must not steal it
             }
             this.deps.chrome.setPanelActive(entry.id, open);
+            if (open && entry.desc?.placement === 'column') this.deps.columnShown?.();
             if (open) entry.handle?.onOpen?.();
             this.deps.changed?.();
             this.notify();

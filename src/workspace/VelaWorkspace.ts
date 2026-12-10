@@ -828,25 +828,27 @@ export class VelaWorkspace {
             changed: () => this.markStateDirty(),
             i18n: this.localeState,
             columnHost: () => this.region('column'),
+            columnShown: () => this.useRegions(),
         });
         this.objectTree = new ObjectTree(main, (sym) => this.feed.symbolIcon(sym), this.localeState);
         this.dataWindow = new DataWindow(main, this.localeState);
         this.dock.addBuiltIn({ id: 'dataWindow', title: DATA_WINDOW_TITLE, icon: 'datawindow', order: 10, panel: this.dataWindow, onChart: (c) => this.dataWindow.onChart(c) });
         this.dock.addBuiltIn({ id: 'objects', title: OBJECT_TREE_TITLE, icon: 'objects', order: 20, panel: this.objectTree, onChart: (c) => this.objectTree.onChart(c) });
         this.dock.refresh();
-        // The dock's own slice of the boot document (open panel, dragged widths, pinned
-        // placements) — the sync-storage twin of what `applyState` does for a late document.
-        // Panels that are not registered yet keep their entry until they dock.
-        // `openPanel` is the host's choice for this boot: it replaces the open panel a saved document recorded,
-        // while the widths and pins the user set are kept.
-        if (opts.openPanel) this.dock.applyState({ ...boot?.panels, open: opts.openPanel });
-        else if (boot?.panels) this.dock.applyState(boot.panels);
         this.root.appendChild(main);
         this.placeToolbar();
         // Docked strips (`ctx.dockStrip`) — before the bottom bar, which appends itself next.
         this.stripsEl = doc.createElement('div');
         this.stripsEl.className = 'vela-ws-strips';
         this.root.appendChild(this.stripsEl);
+        // The dock's own slice of the boot document (open panel, dragged widths, pinned
+        // placements) — the sync-storage twin of what `applyState` does for a late document.
+        // Panels that are not registered yet keep their entry until they dock.
+        // `openPanel` is the host's choice for this boot: it replaces the open panel a saved document recorded,
+        // while the widths and pins the user set are kept.
+        // It follows the strips above: a panel may dock one as it opens.
+        if (opts.openPanel) this.dock.applyState({ ...boot?.panels, open: opts.openPanel });
+        else if (boot?.panels) this.dock.applyState(boot.panels);
         this.toastHost = new Toast(this.gridEl);
         this.toaster = createToaster({ host: this.gridEl, contained: true, i18n: this.localeState });
 
@@ -1241,7 +1243,7 @@ export class VelaWorkspace {
         });
     }
 
-    /** A layout region, created on first use — from then on the shell lays out as a grid. */
+    /** A layout region, created on first use. A region in view lays the shell out as a grid from then on. */
     private region(kind: 'column' | 'edge'): HTMLElement {
         let el = this.regions.get(kind);
         if (!el) {
@@ -1249,7 +1251,8 @@ export class VelaWorkspace {
             el.className = kind === 'column' ? 'vela-ws-column' : 'vela-ws-edge';
             this.root.appendChild(el);
             this.regions.set(kind, el);
-            this.useRegions();
+            // The edge shows at once; the column holds closed panels until one opens (`columnShown`).
+            if (kind === 'edge') this.useRegions();
         }
         return el;
     }

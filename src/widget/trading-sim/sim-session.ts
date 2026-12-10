@@ -34,7 +34,7 @@ export interface SessionOptions {
 }
 
 /** A page of the panel an action asks to see. */
-export type SimPage = 'order' | 'positions';
+export type SimPage = 'order' | 'positions' | 'pending';
 
 /** Stop distance of a new position, in average true ranges; the target sits at twice that. */
 const STOP_ATR = 1;
@@ -107,6 +107,8 @@ export class SimSession {
     private latest: OHLCV | null = null;
     /** The newest revealed bar of each market this replay has shown, keyed by `marketKey`. */
     private readonly lastOf = new Map<string, OHLCV>();
+    /** Price decimals of each market the replay has priced, from its tick size. */
+    private readonly placesOf = new Map<string, number>();
     /** The newest bar the chart delivered, as the user saw it: a bar still forming differs from the provider's finished one. */
     private seenBar: OHLCV | null = null;
     private tick = 0;
@@ -158,6 +160,7 @@ export class SimSession {
                     this.replayOwner = this.methods.activeId;
                     this.recordSession();
                     this.onReplayMoved();
+                    void this.seePrice();
                 }),
                 replay.on('replay:end', () => {
                     this.replayOwner = null;
@@ -189,6 +192,11 @@ export class SimSession {
     /** The last bar the replay showed of `symbol`: its positions are valued, moved and closed at this price. */
     lastBarOf(symbol: string): OHLCV | null {
         return this.lastOf.get(this.marketKey(symbol)) ?? null;
+    }
+
+    /** Price decimals of `symbol`, once its tick size was read. */
+    decimalsOf(symbol: string): number | null {
+        return this.placesOf.get(this.marketKey(symbol)) ?? null;
     }
 
     /** One key per market, as the history filter groups them: `binance:BTCUSDT` and `BTCUSDT` are one. */
@@ -284,6 +292,11 @@ export class SimSession {
         return () => void this.showListeners.delete(cb);
     }
 
+    /** Ask for the order ticket to be in front. */
+    showTicket(): void {
+        this.show('order');
+    }
+
     /** The saved screenshots of a trade are not what a view may have read before. */
     onShotsChanged(cb: (id: string) => void): () => void {
         this.shotListeners.add(cb);
@@ -322,11 +335,30 @@ export class SimSession {
         );
         this.dropForeignDraft();
         this.changed();
+        void this.seePrice();
     }
 
     private onMarketChanged(): void {
         this.armed = null;
         this.dropForeignDraft();
+        this.changed();
+        void this.seePrice();
+    }
+
+    /** Read the price at the replay's cursor for a market no bar has stepped for: a replay at rest announces none. */
+    private async seePrice(): Promise<void> {
+        const chart = this.current;
+        const cursor = replayOf(this.ctx)?.state.cursorTime;
+        if (!chart || cursor == null || !this.replayActive) return;
+        const { symbol = '', timeframe = '' } = chart.market;
+        const key = this.marketKey(symbol);
+        if (this.lastOf.has(key)) return;
+        const [bars, info] = await Promise.all([barsUpTo(chart, symbol, timeframe, cursor, 1).catch(() => [] as OHLCV[]), chart.data.symbolInfo(symbol).catch(() => undefined)]);
+        const last = bars[bars.length - 1];
+        // A bar that stepped meanwhile is newer, and the chart or the replay may be gone.
+        if (!last || this.lastOf.has(key) || chart !== this.current || replayOf(this.ctx)?.state.cursorTime !== cursor) return;
+        this.lastOf.set(key, last);
+        this.placesOf.set(key, priceDecimals(last.close, typeof info?.mintick === 'number' ? info.mintick : undefined));
         this.changed();
     }
 
@@ -536,6 +568,7 @@ export class SimSession {
         if (chart !== this.current || !this.replayActive || this.marketKey(chart.market.symbol ?? '') !== this.marketKey(symbol)) return;
         const mintick = typeof info?.mintick === 'number' && info.mintick > 0 ? info.mintick : undefined;
         this.places = priceDecimals(last.close, mintick);
+        this.placesOf.set(this.marketKey(symbol), this.places);
         // The trade keeps the tick size; a user pip size applies only where results are read.
         this.tick = mintick ?? 10 ** -this.places;
         const atr = averageTrueRange(bars) || last.close * 0.01;
@@ -642,7 +675,7 @@ export class SimSession {
         this.evidence.begin(placed.id, symbol, timeframe, last.time, barsUpTo(chart, symbol, timeframe, last.time, LOOKBACK_BARS).then((b) => contextWindow(this.withSeen(b, seen), last.time)));
         this.draftState = null;
         this.problem = null;
-        this.show('positions');
+        this.show(limit ? 'pending' : 'positions');
         this.changed(); // the order's lines are set before it is photographed
         void this.shoot(placed.id, 'open');
         return true;

@@ -1187,12 +1187,11 @@ describe('a losing method card', () => {
 });
 
 describe('the panel fits its tabs', () => {
-    it('opens wide enough for all five tabs, and never narrower than they need without their counts', async () => {
+    it('opens wide enough for the order ticket, and never narrower than it needs', async () => {
         const { installTradingSimulator } = await import('../src/widget/trading-sim/sim-panel');
         const { sidePanels } = await import('../src/widget/contributions');
         installTradingSimulator();
         const panel = sidePanels().find((d) => d.id === 'vela.tradingSim')!;
-        // Measured in Chrome: Methods, Order, Positions, History and Stats need about 330px with their counts.
         expect(panel.width).toBeGreaterThanOrEqual(380);
         expect(panel.minWidth).toBeGreaterThanOrEqual(340);
     });
@@ -1322,9 +1321,9 @@ describe('filtering the history', () => {
         engine.place({ symbol, timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01, ...(methodId ? { methodId } : {}) });
         engine.onBar(symbol, '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
     }
-    const shownTrades = (host: HTMLElement): number => host.querySelectorAll('.vela-sim-page .vela-sim-trade[data-trade]').length;
+    const shownTrades = (host: HTMLElement): number => host.querySelectorAll('.vela-sim-history .vela-sim-trade[data-trade]').length;
     const openHistory = (host: HTMLElement): void => {
-        [...host.querySelectorAll<HTMLElement>('.vela-sim-tabs [role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
+        [...host.querySelectorAll<HTMLElement>('[role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
     };
 
     function filled() {
@@ -1365,7 +1364,7 @@ describe('filtering the history', () => {
         const t = filled();
         t.view.setHistoryFilter({ symbol: 'binance:ETHUSDT', method: NO_METHOD });
         expect(shownTrades(t.host)).toBe(0);
-        expect(t.host.querySelector('.vela-sim-page')!.ownerDocument.body.textContent).toContain('No trades match these filters.');
+        expect(t.host.querySelector('.vela-sim-history')!.textContent).toContain('No trades match these filters.');
     });
 
     it('falls back to all symbols when the picked one has no trades left', () => {
@@ -1403,9 +1402,9 @@ describe('filtering the history: one market written two ways', () => {
             t.engine.place({ symbol, timeframe: '60', side: 'long', entry: 100, sl: 90, tp: 120, openTime: HOUR, pip: 0.01 });
             t.engine.onBar(symbol, '60', { time: 2 * HOUR, low: 85, high: 101, close: 88 });
         }
-        [...t.host.querySelectorAll<HTMLElement>('.vela-sim-tabs [role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
+        [...t.host.querySelectorAll<HTMLElement>('[role=tab]')].find((x) => x.textContent?.startsWith('History'))!.click();
         t.view.setHistoryFilter({ symbol: 'BINANCE:BTCUSDT' });
-        expect(t.host.querySelectorAll('.vela-sim-page .vela-sim-trade[data-trade]').length).toBe(2);
+        expect(t.host.querySelectorAll('.vela-sim-history .vela-sim-trade[data-trade]').length).toBe(2);
     });
 });
 

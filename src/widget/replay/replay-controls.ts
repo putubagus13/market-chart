@@ -56,6 +56,7 @@ const CSS = css`@layer vela.chrome {
 .vela-replay-bar:where(:not([hidden])) {
     display: flex;
     align-items: center;
+    flex-wrap: wrap; /* a column panel can narrow the chart column */
     gap: 4px;
     padding: 4px 8px;
     border-top: 1px solid ${t.border};
