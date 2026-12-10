@@ -19,6 +19,7 @@ export { timeframeToMs } from './data/timeframe';
 export { DataControl } from './core/DataControl';
 export { DrawingsControl } from './core/DrawingsControl';
 export { MarksControl } from './core/MarksControl';
+export { OrderLinesControl } from './core/OrderLinesControl';
 export {
     ReplayControl,
     type ReplayState,
@@ -81,6 +82,9 @@ export type {
 
 // Timeline marks (`chart.marks`): host events on a lane above the time axis.
 export type { TimelineMark, MarkGlyph, MarkShape, MarkContent, MarkContentSource, MarkPanelItem, MarkGroup, MarkClickEvent } from './core/marks';
+
+// Order lines (`chart.orderLines`): draggable price levels with tags, and zones between prices.
+export type { OrderLine, OrderZone, OrderLines, OrderLineTone, OrderLineEvent, OrderLineMoveEvent, OrderLineCloseEvent } from './core/orderLines';
 
 // Public types
 export type * from './core/model';

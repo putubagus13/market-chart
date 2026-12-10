@@ -429,6 +429,11 @@ export class UserDrawingController implements IDrawingsRendererPort {
     }
 
     // ── pointer/keyboard entry points (driven by InputController/KeyboardController) ──
+    /** Whether a drawing tool, the ruler or the eraser is waiting for the next press. */
+    isToolArmed(): boolean {
+        return this.activeTool != null || this.measureMode || this.eraserMode;
+    }
+
     /** Should the drawing layer win this press (vs pan)? */
     claim(x: number, y: number): boolean {
         if (this.measureMode || this.eraserMode) return true; // these modes capture their clicks (no pan)

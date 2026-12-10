@@ -60,6 +60,17 @@ export interface InputControllerDeps {
      *  right-click menu — host chrome opens a timezone / price-scale sheet). */
     onAxisLongPress?(axis: 'price' | 'time', x: number, y: number): void;
 
+    // ── order lines (optional) — a draggable level or a × takes the press before drawings and pan ──
+    orderLinesClaim?(x: number, y: number, touch: boolean): boolean;
+    orderLinesPointerDown?(x: number, y: number, touch: boolean): void;
+    /** The held pointer moved past the click slop. */
+    orderLinesPointerMove?(x: number, y: number): void;
+    orderLinesPointerUp?(x: number, y: number): void;
+    /** The gesture was abandoned: Escape, or the browser took the pointer back. */
+    orderLinesCancel?(): void;
+    /** Cursor to show over an order line, or null. */
+    orderLinesCursor?(x: number, y: number): string | null;
+
     // ── user drawings (optional) — let the drawings layer claim a gesture before pan ──
     /** True when a press at (x,y) belongs to the drawings layer (armed tool, or over a drawing). */
     drawingsClaim?(x: number, y: number): boolean;
@@ -131,7 +142,7 @@ const WHEEL_PRICE_DRAG_PX = 0.25;
  *  time axis, a sub-pane separator (drag to resize the panes above/below it), or one of
  *  the touch-only modes: a two-finger pinch, long-press crosshair inspection, or a
  *  long-press that opened an axis sheet (no further drag for that gesture). */
-type DragRegion = 'data' | 'price' | 'time' | 'separator' | 'drawing' | 'pinch' | 'crosshair' | 'axis-sheet';
+type DragRegion = 'data' | 'price' | 'time' | 'separator' | 'drawing' | 'order-line' | 'pinch' | 'crosshair' | 'axis-sheet';
 
 /**
  * The logical bar + its pixel that a wheel-zoom keeps pinned. `right` (the default)
@@ -258,7 +269,7 @@ export class InputController {
     private lastTapT = 0;
     private lastTapX = 0;
     private lastTapY = 0;
-    // Whether the last two primary presses were claimed by the drawings layer. A double-click
+    // Whether the last two primary presses were claimed by the drawings layer or an order line. A double-click
     // is the last press plus the one before it; a tool-driven click pair must never fall through
     // to the pane maximize toggle, even when the tool disarmed itself between the two clicks
     // (a finished placement leaves plain cursor mode for the second click).
@@ -301,6 +312,7 @@ export class InputController {
         const win = el.ownerDocument?.defaultView;
         win?.addEventListener('keydown', this.onModifier);
         win?.addEventListener('keyup', this.onModifier);
+        win?.addEventListener('keydown', this.onEscape, true);
         // A touch long-press must never open a context menu over the chart (the hold
         // means crosshair): swallow the synthesized event at the window capture phase,
         // BEFORE any host/plugin contextmenu listener, while a touch gesture is live.
@@ -313,6 +325,7 @@ export class InputController {
         const win = el.ownerDocument?.defaultView;
         win?.removeEventListener('keydown', this.onModifier);
         win?.removeEventListener('keyup', this.onModifier);
+        win?.removeEventListener('keydown', this.onEscape, true);
         win?.removeEventListener('contextmenu', this.onTouchContextMenu, true);
         el.removeEventListener('pointerdown', this.onDown);
         el.removeEventListener('pointermove', this.onMove);
@@ -357,6 +370,15 @@ export class InputController {
         if (Number.isNaN(this.cursorX)) return; // pointer is not over the chart
         if (this.dragging ? this.region !== 'drawing' : !this.drawings) return; // nothing of the drawings' to re-shape
         this.deps.drawingsPointerMove?.(this.cursorX, this.cursorY, this.snapMode(e), e.shiftKey, e.ctrlKey || e.metaKey);
+    };
+
+    /** Escape ends an order-line gesture and nothing else: no other shortcut sees that press. */
+    private readonly onEscape = (e: KeyboardEvent): void => {
+        if (e.key !== 'Escape' || !this.dragging || this.region !== 'order-line') return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.dragging = false; // the release that follows belongs to nobody
+        this.deps.orderLinesCancel?.();
     };
 
     private local(e: PointerEvent | WheelEvent | MouseEvent): { x: number; y: number } {
@@ -426,6 +448,15 @@ export class InputController {
         this.startY = y;
         this.prevPressDrawing = this.lastPressDrawing;
         this.lastPressDrawing = false;
+        // Order lines sit over the drawings, so a press on one is theirs first.
+        const touch = e.pointerType === 'touch';
+        if (e.button === 0 && this.deps.orderLinesClaim?.(x, y, touch)) {
+            this.region = 'order-line';
+            this.lastPressDrawing = true;
+            this.deps.orderLinesPointerDown?.(x, y, touch);
+            this.capture(e.pointerId);
+            return;
+        }
         // The drawings layer gets first refusal: when a tool is armed or the press is
         // over a drawing/handle it claims the WHOLE gesture (no pan/fling), atomically.
         if (e.button === 0 && this.drawings && this.deps.drawingsClaim?.(x, y)) {
@@ -584,6 +615,9 @@ export class InputController {
                 // any barSpacing, so only barSpacing changes. Drag left ⇒ zoom in.
                 const barSpacing = clampBarSpacing(this.startBarSpacing * Math.exp((this.startX - x) * TIME_SCALE_K));
                 this.deps.apply({ barSpacing, rightOffset: this.startRightOffset });
+            } else if (this.region === 'order-line') {
+                if (Math.abs(x - this.startX) > slop || Math.abs(y - this.startY) > slop) this.moved = true;
+                if (this.moved) this.deps.orderLinesPointerMove?.(x, y); // a press's jitter moves no price
             } else if (this.region === 'drawing') {
                 if (Math.abs(x - this.startX) > slop || Math.abs(y - this.startY) > slop) this.moved = true;
                 this.deps.drawingsPointerMove?.(x, y, this.snapMode(e), e.shiftKey, e.ctrlKey || e.metaKey);
@@ -616,7 +650,7 @@ export class InputController {
         } else if (this.el) {
             // Cursor affordance: a drawing under the cursor wins (pointer), else the
             // draggable axis-strip cursors.
-            const drawCursor = this.deps.drawingsCursor?.(x, y);
+            const drawCursor = this.deps.orderLinesCursor?.(x, y) ?? this.deps.drawingsCursor?.(x, y);
             const r = this.regionAt(x, y);
             this.el.style.cursor = drawCursor ?? (r === 'price' ? 'ns-resize' : r === 'time' ? 'ew-resize' : r === 'separator' ? 'row-resize' : '');
             // Forward hover moves so the drawings layer can advance a placing ghost
@@ -671,6 +705,8 @@ export class InputController {
         const tapRelease = this.dragging && !this.moved && (!wasTouch || Math.hypot(x - this.startX, y - this.startY) <= TOUCH_TAP_SLOP);
         if (this.dragging && this.region === 'drawing') {
             this.deps.drawingsPointerUp?.(x, y, this.snapMode(e));
+        } else if (this.dragging && this.region === 'order-line') {
+            this.deps.orderLinesPointerUp?.(x, y);
         } else if (this.dragging && this.region === 'separator') {
             this.deps.endPaneResize?.();
         } else if (tapRelease && this.region === 'data' && e.button === 0) {
@@ -726,6 +762,7 @@ export class InputController {
         if (e.pointerType === 'touch') this.touches.delete(e.pointerId);
         this.cancelLongPress();
         if (!this.dragging) return;
+        if (this.region === 'order-line') this.deps.orderLinesCancel?.();
         if (this.region === 'drawing' && !Number.isNaN(this.cursorX)) this.deps.drawingsPointerUp?.(this.cursorX, this.cursorY, this.snapMode(e));
         // A cancelled separator drag keeps the sizes it reached, so it still reports them.
         if (this.region === 'separator') this.deps.endPaneResize?.();
@@ -746,6 +783,7 @@ export class InputController {
 
     /** Shared double-click / double-tap routing, by the region under the point. */
     private doubleActivate(x: number, y: number): void {
+        if (this.region === 'order-line') return; // the line's own press: no drawing under it opens
         // A drawing double-click opens its settings — suppress the view/scale reset.
         if (this.drawings && this.deps.drawingsDblClick?.(x, y)) return;
         const region = this.regionAt(x, y);

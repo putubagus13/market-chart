@@ -19,6 +19,7 @@ import { PanesControl } from './core/PanesControl';
 import { DataControl } from './core/DataControl';
 import { DrawingsControl } from './core/DrawingsControl';
 import { MarksControl } from './core/MarksControl';
+import { OrderLinesControl } from './core/OrderLinesControl';
 import { ReplayControl } from './core/ReplayControl';
 import { NativeRenderer } from './renderers/native/NativeRenderer';
 import { MultiProviderFeed } from './data/MultiProviderFeed';
@@ -69,6 +70,7 @@ export class Vela {
     private readonly dataControl: DataControl;
     private readonly drawingsControl: DrawingsControl;
     private readonly marksControl: MarksControl;
+    private readonly orderLinesControl: OrderLinesControl;
     private readonly replayControl: ReplayControl;
     private readonly localeState: LocaleState;
     private readonly rendererPort: IChartRenderer;
@@ -139,6 +141,7 @@ export class Vela {
         this.panesControl = new PanesControl(this.orchestrator);
         this.drawingsControl = new DrawingsControl(this.orchestrator.drawings);
         this.marksControl = new MarksControl(this.orchestrator.marks);
+        this.orderLinesControl = new OrderLinesControl(this.orchestrator.orderLines);
         this.replayControl = new ReplayControl(this.orchestrator);
         this.orchestrator.setTranslator(this.localeState);
         this.pushLocalization();
@@ -462,6 +465,16 @@ export class Vela {
      */
     get marks(): MarksControl {
         return this.marksControl;
+    }
+
+    /**
+     * The chart's order lines: price levels with tags that a host can let the user drag or
+     * close, and shaded zones between prices. `chart.orderLines.set({ lines, zones })`,
+     * `chart.orderLines.clear()`; the chart reports `orderLine:drag`, `orderLine:drop` and
+     * `orderLine:close`.
+     */
+    get orderLines(): OrderLinesControl {
+        return this.orderLinesControl;
     }
 
     /**

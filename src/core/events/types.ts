@@ -7,6 +7,7 @@ import type { LocaleChangedEvent } from "../i18n/types";
 import type { SnapMode } from "../drawings/geometry";
 import type { DrawingMode } from "../drawings/port";
 import type { MarkClickEvent } from "../marks/types";
+import type { OrderLineCloseEvent, OrderLineMoveEvent } from "../orderLines/types";
 import type { ReplayEndReason } from "../ReplayControl";
 import type { DataUnavailableReason } from "../data-unavailable";
 import type { SymbolFacts } from "../ports/MarketDataFeed";
@@ -159,6 +160,13 @@ export interface VelaEventMap extends Record<string, unknown> {
   /** A timeline-mark glyph was clicked — `ids` lists every mark under it (a cluster). Fires
    *  before the popup opens; a mark without content opens none, so this is the host's hook. */
   "mark:click": MarkClickEvent;
+  /** An order line is being dragged: `price` is where the user holds it. The line goes back to
+   *  its own price unless the host sets the lines again. */
+  "orderLine:drag": OrderLineMoveEvent;
+  /** A dragged order line was released at `price`. */
+  "orderLine:drop": OrderLineMoveEvent;
+  /** The close button of an order line was pressed. */
+  "orderLine:close": OrderLineCloseEvent;
   /**
    * A SCRIPT computed — the first run over the history, a live tick, a new bar, an input
    * edit, a viewport move, a market switch. The payload carries the run itself (title,

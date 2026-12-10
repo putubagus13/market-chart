@@ -54,7 +54,7 @@ export const SIM_CSS = css`@layer vela.chrome {
 .vela-sim-group { margin: 12px 0 6px; color: ${t.fg.muted}; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .vela-sim-group:first-child { margin-top: 0; }
 /* Waiting orders sit above open positions: the second title keeps its gap only under a list. */
-.vela-sim-positions:not(:empty) + .vela-sim-positions > .vela-sim-group:first-child { margin-top: 12px; }
+.vela-sim-positions:where(:not(:empty)) + .vela-sim-positions > .vela-sim-group:first-child { margin-top: 12px; }
 .vela-sim-controls:where(:not([hidden])) { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: ${t.fg.muted}; }
 .vela-sim-controls .vela-input, .vela-sim-controls [data-slot='input'] { max-width: 84px; }
 .vela-sim-unit { color: ${t.fg.muted}; }

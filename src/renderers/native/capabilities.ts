@@ -21,6 +21,7 @@ export const NATIVE_CAPABILITIES: RendererCapabilities = {
     tables: true, // canvas-painted into the owning indicator's interleave slice
     trades: true, // strategy order-fill markers (arrows + labels + fill-price ticks)
     timelineMarks: true, // host events on a lane above the time axis (glyphs + detail popup)
+    orderLines: true, // price levels with tags, draggable, on their own canvas over the drawings
     inputsUI: true, // reuses the DOM InputsUI
 };
 

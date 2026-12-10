@@ -9,6 +9,7 @@ import type { Unsubscribe } from '../util/types';
 import type { WallClock } from '../util/wall-clock';
 import type { IDrawingsRendererPort } from '../drawings/port';
 import type { MarkClickEvent, MarkGroup, TimelineMark } from '../marks/types';
+import type { OrderLineEvent, OrderLines } from '../orderLines/types';
 import type { SymbolFacts } from './MarketDataFeed';
 import type { MessageLike, TextDirection, Translator } from '../i18n/types';
 
@@ -52,6 +53,9 @@ export interface RendererCapabilities {
      *  above the time axis with a detail popup on click. Absent/false ⇒ the model still fills
      *  (`chart.marks.all()`) but nothing paints. */
     timelineMarks?: boolean;
+    /** Order lines (`chart.orderLines`): draggable price levels with tags, and shaded zones,
+     *  painted over the drawings. Absent/false ⇒ nothing paints. */
+    orderLines?: boolean;
     /** Whether the renderer provides the in-chart inputs/settings UI. */
     inputsUI: boolean;
 }
@@ -327,6 +331,15 @@ export interface IChartRenderer {
     setTimelineMarks?(marks: readonly TimelineMark[], groups: readonly MarkGroup[]): void;
     /** A timeline-mark glyph was clicked — every mark of its cluster is listed. Present iff `capabilities.timelineMarks`. */
     onMarkClick?(cb: (e: MarkClickEvent) => void): Unsubscribe;
+
+    /**
+     * Replace the order lines and zones (the `chart.orderLines` model). While the user drags a
+     * line the renderer shows the dragged price; the next call decides where the line sits.
+     * Present iff `capabilities.orderLines`.
+     */
+    setOrderLines?(next: OrderLines): void;
+    /** The user dragged, dropped or closed an order line. Present iff `capabilities.orderLines`. */
+    onOrderLine?(cb: (e: OrderLineEvent) => void): Unsubscribe;
 
     /**
      * Reflect an indicator's live status in its legend row: `'loading'` (a fetch is in flight —

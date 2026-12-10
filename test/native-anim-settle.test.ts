@@ -118,6 +118,7 @@ describe('syncSize paints synchronously while the Animator owns the frame', () =
         r.vpvrCanvas = canvas();
         r.chromeCanvas = canvas();
         r.drawingsCanvas = canvas();
+        r.orderLinesCanvas = canvas();
         r.cursorCanvas = canvas();
         r.extLayers = [];
         r.layoutPanes = () => {};

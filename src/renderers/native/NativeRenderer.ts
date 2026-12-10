@@ -63,7 +63,7 @@ import { Scheduler, InvalidateLevel, repaintsData, repaintsChrome } from './core
 import { Animator, EaseSetting, easeToward } from './core/Animator';
 import { InputController } from './core/InputController';
 import { KeyboardController } from './core/KeyboardController';
-import { SceneGraph, paneLogScale, paneScaleMode, paneInvert, type PaneNode, type HighlightArea, type SessionZones, type ScaleMode } from './core/SceneGraph';
+import { SceneGraph, paneLogScale, paneScaleMode, paneInvert, percentScaleFor, type PaneNode, type HighlightArea, type SessionZones, type ScaleMode } from './core/SceneGraph';
 import { clampBarSpacing, defaultViewport, MIN_BAR_SPACING, MAX_BAR_SPACING, type ViewportState } from './core/ViewportState';
 import { Canvas2dBackend } from './backend/Canvas2dBackend';
 import type { IRenderBackend } from './backend/IRenderBackend';
@@ -74,11 +74,12 @@ import { AXIS_MASTER_W, AXIS_MERGED_W } from './chrome/axisLayout';
 import { CrosshairRenderer } from './chrome/CrosshairRenderer';
 import { SettingsDialog } from './chrome/SettingsDialog';
 import { UserDrawingController } from './drawings/UserDrawingController';
+import { OrderLinesLayer, type OrderLinesDeps } from './orderLines/OrderLinesLayer';
 import { IndicatorDrawingSlices, mergeSlices } from './drawings/IndicatorDrawingSlices';
 import { createProjector } from './drawings/Projector';
 import type { Projector, SnapMode } from '../../core/drawings';
 import type { IDrawingsRendererPort } from '../../core/drawings';
-import { formatPriceLabel } from './chrome/ticks';
+import { formatAxisValue, formatPriceLabel } from './chrome/ticks';
 import { tickDecimals } from '../../core/format/numbers';
 import { displayZone, zonedDate } from './chrome/tz';
 import { computePaneScale, expandScaleByPixels, overlaySeriesRange } from './core/autoscale';
@@ -88,6 +89,7 @@ import { effectiveMarkGroups } from './chrome/marks/layout';
 import { MarkPopover } from './chrome/marks/MarkPopover';
 import { MARK_PULSE_MS } from './chrome/marks/paint';
 import type { MarkClickEvent, MarkGroup, TimelineMark } from '../../core/marks/types';
+import type { OrderLineEvent, OrderLines } from '../../core/orderLines/types';
 import { rescaleAround, shiftScale } from './core/manualScale';
 import { resizeSplit, type PaneSplit } from './core/paneResize';
 import { type ChartConfig, CHART_CONFIG_VERSION, factoryResetConfig, followThemeColors, themeColorFollower, columnsColorFollower, columnsDefaultColors, mergeConfig, BASELINE_TOP_LINE, BASELINE_BOTTOM_LINE, BASELINE_FILL_ALPHA, BASELINE_FILL_ALPHA_FAR, withAlpha, priceStyleIds, basePaintingOf, candleOverrideFor, effectiveCandlePaint, sanitizeCrosshairOverride } from './core/chartConfig';
@@ -213,6 +215,7 @@ export class NativeRenderer implements IChartRenderer {
     private vpvrCanvas!: HTMLCanvasElement; // visible-range volume profile (above candles, right edge)
     private chromeCanvas!: HTMLCanvasElement;
     private drawingsCanvas!: HTMLCanvasElement;
+    private orderLinesCanvas!: HTMLCanvasElement;
     private cursorCanvas!: HTMLCanvasElement;
     private overlayRoot!: HTMLDivElement;
     /** The host-styleable twin of the `shadeRight` veil (`.vela-shade-right`), directly under
@@ -222,6 +225,7 @@ export class NativeRenderer implements IChartRenderer {
      *  touched only when it changes, never on a plain pointer move. */
     private shadeRightSig = '';
     private userDrawings: UserDrawingController | null = null;
+    private readonly orderLines = new OrderLinesLayer(this.orderLinesDeps());
     /** One price-axis tick source for the gridlines (backdrop) and the labels (chrome). */
     private readonly priceAxisTicks = new PriceAxisTickSource();
     private readonly backdropRenderer = new BackdropRenderer(this.priceAxisTicks);
@@ -1396,7 +1400,7 @@ export class NativeRenderer implements IChartRenderer {
                 if (el.getAttribute('data-vela-screenshot') === 'under') rasterizeOverlay(ctx, el, frame);
             }
         }
-        for (const canvas of [...this.canvasPile(), this.chromeCanvas, this.drawingsCanvas]) {
+        for (const canvas of [...this.canvasPile(), this.chromeCanvas, this.drawingsCanvas, this.orderLinesCanvas]) {
             if (canvas && canvas.width > 0 && canvas.height > 0) ctx.drawImage(canvas, 0, 0);
         }
         if (frame) {
@@ -1576,6 +1580,9 @@ export class NativeRenderer implements IChartRenderer {
         // which hands gestures to the drawings layer via the region-claim seam.
         this.drawingsCanvas = this.createPlotCanvas();
 
+        // L1.6 order lines: price levels with tags (`chart.orderLines`), over the drawings.
+        this.orderLinesCanvas = this.createPlotCanvas();
+
         // L2 cursor: the crosshair, repainted alone on the cheap Cursor tier.
         this.cursorCanvas = this.createPlotCanvas();
 
@@ -1603,7 +1610,7 @@ export class NativeRenderer implements IChartRenderer {
         this.extLayers = rendererLayers().map((def) => ({ def, instance: def.create(), canvas: this.createPlotCanvas(), channel: def.id, owner: null }));
         const below = this.extLayers.filter((l) => l.def.placement === 'below-data').map((l) => l.canvas);
         const above = this.extLayers.filter((l) => l.def.placement !== 'below-data').map((l) => l.canvas);
-        this.plot.append(this.backdropCanvas, ...below, this.dataCanvas, this.volumeCanvas, this.vpvrCanvas, ...above, this.chromeCanvas, this.drawingsCanvas, this.shadeRightEl, this.cursorCanvas, this.overlayRoot);
+        this.plot.append(this.backdropCanvas, ...below, this.dataCanvas, this.volumeCanvas, this.vpvrCanvas, ...above, this.chromeCanvas, this.drawingsCanvas, this.orderLinesCanvas, this.shadeRightEl, this.cursorCanvas, this.overlayRoot);
         this.layerOrderSig = ''; // recomputed on the first data frame (owned layers follow their indicator's z)
         this.wrapper.appendChild(this.plot);
         this.factoryConfig = this.getConfig();
@@ -1656,6 +1663,13 @@ export class NativeRenderer implements IChartRenderer {
             endPaneResize: () => this.endPaneResize(),
             resetPaneSize: (y) => this.resetPaneSize(y),
             resetView: () => this.resetView(),
+            // Order lines take a press first, unless a drawing tool waits for it or the chart asks for a point.
+            orderLinesClaim: (x, y, touch) => this.orderLinesTakeInput() && this.orderLines.claim(x, y, touch),
+            orderLinesPointerDown: (x, y, touch) => this.orderLines.pointerDown(x, y, touch),
+            orderLinesPointerMove: (x, y) => this.orderLines.pointerMove(x, y),
+            orderLinesPointerUp: (x, y) => this.orderLines.pointerUp(x, y),
+            orderLinesCancel: () => void this.orderLines.cancel(),
+            orderLinesCursor: (x, y) => (this.orderLinesTakeInput() ? this.orderLines.cursorAt(x, y) : null),
             // User drawings claim a gesture before pan when armed / over a drawing.
             drawingsClaim: (x, y) => this.userDrawings?.claim(x, y) ?? false,
             drawingsMeasureStart: (x, y, snap) => this.userDrawings?.beginMeasureAt(x, y, snap) ?? false,
@@ -2665,6 +2679,14 @@ export class NativeRenderer implements IChartRenderer {
         this.scene.marksExpandedStack = null;
         this.markPopover?.close(); // the open cluster may no longer exist (a market switch replaced the set)
         this.scheduler?.invalidate(InvalidateLevel.Chrome);
+    }
+
+    setOrderLines(next: OrderLines): void {
+        this.orderLines.set(next);
+    }
+
+    onOrderLine(cb: (e: OrderLineEvent) => void): Unsubscribe {
+        return this.orderLines.subscribe(cb);
     }
 
     onMarkClick(cb: (e: MarkClickEvent) => void): Unsubscribe {
@@ -3722,9 +3744,50 @@ export class NativeRenderer implements IChartRenderer {
         this.chrome.render(this.scene, this.coords, this.theme, this.axisSurface());
         this.trackMarkPopover();
         this.userDrawings?.render(); // L1.5 — above Pine drawings, below the crosshair
+        this.paintOrderLines();
 
         if (easeLive && liveActual) this.bars[li] = liveActual; // restore the true forming bar
         this.paintedData = true; // scales are real from here on — the chrome-only tier may run
+    }
+
+    private orderLinesTakeInput(): boolean {
+        return this.drawingsInteractive && !this.userDrawings?.isToolArmed();
+    }
+
+    private paintOrderLines(): void {
+        const ctx = this.orderLinesCanvas?.getContext('2d');
+        if (ctx) this.orderLines.render(ctx);
+    }
+
+    /** The price pane's mapping and look, as the order lines read them. */
+    private orderLinesDeps(): OrderLinesDeps {
+        const pane = (): PaneNode | null => {
+            const p = this.scene.panes.get(PRICE_PANE_ID);
+            return p && !p.collapsed && p.bounds.height > 0 && this.scene.bars.length > 0 ? p : null;
+        };
+        return {
+            priceToY: (price) => {
+                const p = pane();
+                return p ? this.coords.priceToY(price, p.scale, p.bounds) : null;
+            },
+            yToPrice: (y) => {
+                const p = pane();
+                return p ? this.coords.yToPrice(y, p.scale, p.bounds) : null;
+            },
+            timeToX: (time) => this.coords.timeToX(time),
+            plot: () => {
+                const p = pane();
+                return { width: this.coords.width, height: p?.bounds.height ?? 0, top: p?.bounds.top ?? 0 };
+            },
+            dpr: () => this.coords.dpr,
+            theme: () => this.theme,
+            mintick: () => this.scene.priceMintick || undefined,
+            formatPrice: (price) => {
+                const p = pane();
+                return p ? formatAxisValue(p.scale, p.bounds.height, price, percentScaleFor(this.scene, p), this.scene.priceMintick, undefined, this.scene.format, 'lastPrice') : '';
+            },
+            requestPaint: () => this.scheduler?.invalidate(InvalidateLevel.Light),
+        };
     }
 
     /** Build the data→pixel projector user drawings resolve their anchors through. */
@@ -4597,6 +4660,7 @@ export class NativeRenderer implements IChartRenderer {
         size(this.vpvrCanvas);
         size(this.chromeCanvas);
         size(this.drawingsCanvas);
+        size(this.orderLinesCanvas);
         size(this.cursorCanvas);
         // Reserve strips for the price axis (right) + time axis (bottom); the
         // data area drives the coordinate transform so series sit clear of them.

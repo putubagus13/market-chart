@@ -31,6 +31,7 @@ import { inspectModels, type SceneInspection } from './inspect';
 import { presetToRange, type VisibleRangePreset } from '../visible-range';
 import { DrawingController } from '../drawings/DrawingController';
 import { MarksController } from '../marks/MarksController';
+import { OrderLinesController } from '../orderLines/OrderLinesController';
 import { DrawingSeriesService } from './DrawingSeriesService';
 import type { DrawingsOption } from '../drawings/toolbar';
 import type { DataControl } from '../DataControl';
@@ -337,6 +338,7 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
         });
         this.drawings = new DrawingController(this.renderer, this.events, config.drawings, drawingSeries, () => this.i18n);
         this.marks = new MarksController(this.renderer, this.events);
+        this.orderLines = new OrderLinesController(this.renderer, this.events);
         // A symbol nothing can serve leaves the load PARKED; publish it so a host can say so
         // instead of showing a blank chart forever (it still resumes if a provider registers).
         // A parked load also ends the loading state — nothing is coming, and an endless
@@ -360,6 +362,8 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
     readonly drawings: DrawingController;
     /** The timeline-marks manager (backs `chart.marks`). */
     readonly marks: MarksController;
+    /** The order-line manager (backs `chart.orderLines`). */
+    readonly orderLines: OrderLinesController;
 
     /**
      * The visible range to feed a run. Prefer the latest viewport-change event, but
@@ -2547,6 +2551,7 @@ export class EngineOrchestrator implements IndicatorController, PaneController, 
         this.feed.destroy?.(); // parked waits would otherwise outlive the chart
         this.drawings.destroy();
         this.marks.destroy();
+        this.orderLines.destroy();
         this.renderer.destroy();
         this.events.clear();
     }
