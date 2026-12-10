@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { WATCHLIST_PANEL, buildWorkspaceOptions, takeWatchlistDefault } from '../app/config';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BINANCE_FUTURES_RELAY, WATCHLIST_PANEL, buildWorkspaceOptions, takeWatchlistDefault } from '../app/config';
 import type { EmbedParams } from '../app/embed';
 import { SOURCES } from '../app/source';
+import type { BinanceProvider } from '../src/data/providers/binance';
 
 const embedded: EmbedParams = { theme: 'light', lang: 'id', embedded: true };
 
@@ -43,6 +44,23 @@ describe('buildWorkspaceOptions', () => {
     it('does not ship the playground demo scripting engine', () => {
         const o = buildWorkspaceOptions(embedded);
         expect(o.engines).toBeUndefined();
+    });
+});
+
+describe('the Binance source of the app', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('falls back to the relay for perpetuals on a network that blocks fapi.binance.com', async () => {
+        const calls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn((input: string | URL) => {
+            const url = input.toString();
+            calls.push(url);
+            if (!url.startsWith(BINANCE_FUTURES_RELAY)) return Promise.reject(new TypeError('Failed to fetch'));
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(url.includes('/ping') ? {} : [[0, '1', '1', '1', '1', '1', 1]]) } as unknown as Response);
+        }));
+        const factory = buildWorkspaceOptions(embedded).providers!.binance as () => BinanceProvider;
+        expect(await factory().getBars('BTCUSDT.P', '1h', { limit: 1 })).toHaveLength(1);
+        expect(calls.some((u) => u.startsWith(`${BINANCE_FUTURES_RELAY}/klines`))).toBe(true);
     });
 });
 

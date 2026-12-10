@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { build } from 'vite';
 import { ALLOWED_PARENTS } from '../app/embed';
+import { BINANCE_FUTURES_RELAY } from '../app/config';
 
 // Plain .mjs on purpose: it needs Node's fs, and the TypeScript tests carry no Node types.
 const vercel = JSON.parse(readFileSync('vercel.json', 'utf8'));
@@ -82,6 +83,14 @@ describe('vercel.json', () => {
         const csp = headerValue('/(.*)', 'Content-Security-Policy') ?? '';
         const ancestors = csp.split(';').find((d) => d.trim().startsWith('frame-ancestors')) ?? '';
         for (const origin of ALLOWED_PARENTS) expect(ancestors, origin).toContain(origin);
+    });
+
+    it('serves the Binance futures relay the app asks for, from a region Binance answers', () => {
+        // The function: file-system route api/<name>.ts, reached with the endpoint as a path segment.
+        expect(existsSync(`.${BINANCE_FUTURES_RELAY}.ts`)).toBe(true);
+        expect(vercel.rewrites).toContainEqual({ source: `${BINANCE_FUTURES_RELAY}/:endpoint`, destination: `${BINANCE_FUTURES_RELAY}?endpoint=:endpoint` });
+        // Binance refuses United States addresses (HTTP 451), and Vercel's default function region is there.
+        expect(vercel.regions).toEqual(['sin1']);
     });
 
     it('caches the hashed assets for a year', () => {

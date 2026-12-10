@@ -4,4 +4,5 @@
 //   import { BinanceProvider } from 'vela/providers/binance';
 //   chart.data.registerProvider('binance', new BinanceProvider());
 export { BinanceProvider } from './BinanceProvider';
+export type { BinanceProviderOptions } from './BinanceProvider';
 export type { SymbolDescriptor, ProviderInfo, DataProvider } from '../../../core/ports/DataProvider';

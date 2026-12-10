@@ -4,6 +4,8 @@
     "installCommand": "npm ci --ignore-scripts",
     "buildCommand": "npm run build:app",
     "outputDirectory": "app/dist",
+    "regions": ["sin1"],
+    "rewrites": [{ "source": "/api/binance-futures/:endpoint", "destination": "/api/binance-futures?endpoint=:endpoint" }],
     "headers": [
         {
             "source": "/(.*)",

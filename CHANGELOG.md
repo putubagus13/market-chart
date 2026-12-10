@@ -6,6 +6,9 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Binance perpetuals where Binance is blocked.** `BinanceProvider` takes a `futuresRelayUrl`,
+  the address of a relay you host. When Binance's futures host cannot be reached, perpetuals load
+  through the relay instead and their live candles update every few seconds.
 - **SMC Fibo OTE (beta).** A new overlay that draws the Fibonacci range of the latest swing and
   waits for price to pull back into the 0.618–0.786 zone. It signals BUY or SELL only when enough
   internal structure formed during the pullback, an order block or a support/resistance level sits
@@ -84,6 +87,10 @@ All notable changes to Vela, newest first.
 
 ### Fixed
 
+- **Binance stock and commodity perpetuals are listed.** Markets such as `XAUUSDT.P` and
+  `TSLAUSDT.P` now show in the symbol search.
+- **No stray candle after switching symbols on Binance.** A live update still on its way when you
+  changed the symbol or timeframe no longer lands on the new chart.
 - **Bar replay on a deep date or another timeframe.** Starting a replay far back, or switching
   the timeframe during one, no longer leaves the chart empty or on a single candle: the replay
   keeps about 300 candles on screen before its starting point. While older candles load after a

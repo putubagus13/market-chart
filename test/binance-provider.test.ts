@@ -213,6 +213,8 @@ describe('BinanceProvider — pagination, fallback, enumeration (stubbed fetch)'
             { symbol: 'BTCUSDT', status: 'TRADING', contractType: 'PERPETUAL', baseAsset: 'BTC', quoteAsset: 'USDT' },
             { symbol: 'ETHUSDT', status: 'TRADING', contractType: 'PERPETUAL', baseAsset: 'ETH', quoteAsset: 'USDT' },
             { symbol: 'BTCUSDT_240927', status: 'TRADING', contractType: 'CURRENT_QUARTER', baseAsset: 'BTC', quoteAsset: 'USDT' },
+            // Binance's stock and commodity perpetuals carry their own contract type.
+            { symbol: 'XAUUSDT', status: 'TRADING', contractType: 'TRADIFI_PERPETUAL', baseAsset: 'XAU', quoteAsset: 'USDT' },
         ] };
         vi.stubGlobal('fetch', vi.fn((input: string | URL) => {
             const url = input.toString();
@@ -226,6 +228,7 @@ describe('BinanceProvider — pagination, fallback, enumeration (stubbed fetch)'
         expect(tickers).toContain('BTCUSDT'); // spot
         expect(tickers).toContain('BTCUSDT.P'); // perpetual
         expect(tickers).toContain('ETHUSDT.P');
+        expect(tickers).toContain('XAUUSDT.P'); // a TradFi perpetual
         expect(tickers).not.toContain('OLDX'); // not TRADING
         expect(tickers).not.toContain('BTCUSDT_240927.P'); // not PERPETUAL
     });
@@ -403,5 +406,130 @@ describe('BinanceProvider.subscribe', () => {
         expect(FakeWS.instances[0]!.readyState).toBe(3); // the dead socket was closed
         unsub();
         warn.mockRestore();
+    });
+});
+
+describe('BinanceProvider perpetuals through a relay', () => {
+    const RELAY = '/api/binance-futures';
+    const ROWS = [[60_000, '1', '2', '0.5', '1.5', '10', 119_999]];
+    const INFO = { symbols: [{ symbol: 'SOLUSDT', baseAsset: 'SOL', quoteAsset: 'USDT', contractType: 'PERPETUAL', status: 'TRADING' }] };
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    const ok = (body: unknown): Promise<Response> => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) } as unknown as Response);
+
+    /** `direct`: whether Binance's own hosts answer. `relay`: what the relay path does ('page' = a host
+     *  without the relay, which answers any path with its HTML). Mutable, to change the network mid-test. */
+    function stubNetwork(net: { direct: boolean; relay: 'ok' | 'page' | 'down' }) {
+        const calls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn((input: string | URL) => {
+            const url = input.toString();
+            calls.push(url);
+            const viaRelay = url.startsWith(RELAY);
+            if (viaRelay ? net.relay === 'down' : !net.direct) return Promise.reject(new TypeError('Failed to fetch'));
+            if (viaRelay && net.relay === 'page') return Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new SyntaxError('Unexpected token <')) } as unknown as Response);
+            if (url.includes('/ping')) return ok({});
+            if (url.includes('/exchangeInfo')) return ok(INFO);
+            return ok(ROWS);
+        }));
+        return calls;
+    }
+
+    const provider = (): BinanceProvider => new BinanceProvider({ futuresRelayUrl: RELAY });
+    const klineCalls = (calls: string[]): string[] => calls.filter((u) => u.includes('/klines'));
+
+    it('loads a perpetual through the relay when fapi.binance.com cannot be reached', async () => {
+        const calls = stubNetwork({ direct: false, relay: 'ok' });
+        const bars = await provider().getBars('SOLUSDT.P', '1h', { limit: 1 });
+        expect(bars).toEqual([{ time: 60_000, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 }]);
+        expect(klineCalls(calls)).toEqual([`${RELAY}/klines?symbol=SOLUSDT&interval=1h&limit=1`]);
+    });
+
+    it('asks Binance directly when it answers, leaving the relay out of the data path', async () => {
+        const calls = stubNetwork({ direct: true, relay: 'ok' });
+        await provider().getBars('SOLUSDT.P', '1h', { limit: 1 });
+        expect(klineCalls(calls)).toEqual(['https://fapi.binance.com/fapi/v1/klines?symbol=SOLUSDT&interval=1h&limit=1']);
+    });
+
+    it('ignores a relay path that only answers with a web page, and checks again on the next load', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const net: { direct: boolean; relay: 'ok' | 'page' | 'down' } = { direct: false, relay: 'page' };
+        stubNetwork(net);
+        const p = provider();
+        expect(await p.getBars('SOLUSDT.P', '1h', { limit: 1 })).toEqual([]);
+        net.relay = 'ok';
+        expect(await p.getBars('SOLUSDT.P', '1h', { limit: 1 })).toHaveLength(1);
+    });
+
+    it('lists the perpetuals and reads their symbol info through the relay', async () => {
+        stubNetwork({ direct: false, relay: 'ok' });
+        const p = provider();
+        expect((await p.listSymbols()).map((s) => s.ticker)).toEqual(['SOLUSDT.P']);
+        expect((await p.getSymbolInfo('SOLUSDT.P'))?.description).toBe('SOL / USDT Perpetual');
+    });
+
+    it('polls the relay for live bars instead of opening the unreachable futures socket', async () => {
+        vi.useFakeTimers();
+        const FakeWS = makeFakeWS();
+        vi.stubGlobal('WebSocket', FakeWS);
+        const calls = stubNetwork({ direct: false, relay: 'ok' });
+        const bars: OHLCV[] = [];
+        const unsub = provider().subscribe('SOLUSDT.P', '1h', (b) => bars.push(b));
+        await vi.advanceTimersByTimeAsync(3100); // one poll, well before the 15s stream watchdog
+        expect(FakeWS.instances).toHaveLength(0);
+        expect(bars).toHaveLength(1);
+        expect(klineCalls(calls)[0]).toMatch(new RegExp(`^${RELAY}/klines`));
+        unsub();
+        const polled = calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(calls).toHaveLength(polled);
+    });
+
+    it('delivers no candle from a poll that was still in flight at unsubscribe', async () => {
+        // A chart reuses its bar handler across symbols: a late candle would be drawn on the next market.
+        vi.useFakeTimers();
+        vi.stubGlobal('WebSocket', makeFakeWS());
+        let answer: (() => void) | null = null;
+        vi.stubGlobal('fetch', vi.fn((input: string | URL) => {
+            const url = input.toString();
+            if (!url.startsWith(RELAY)) return Promise.reject(new TypeError('Failed to fetch'));
+            if (url.includes('/ping')) return ok({});
+            return new Promise<Response>((resolve) => {
+                answer = () => void ok(ROWS).then(resolve);
+            });
+        }));
+        const bars: OHLCV[] = [];
+        const unsub = provider().subscribe('SOLUSDT.P', '1h', (b) => bars.push(b));
+        await vi.advanceTimersByTimeAsync(3100);
+        expect(answer).not.toBeNull(); // the poll is waiting for its answer
+        unsub();
+        answer!();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(bars).toEqual([]);
+    });
+
+    it('streams from the futures socket when Binance answers directly', async () => {
+        const FakeWS = makeFakeWS();
+        vi.stubGlobal('WebSocket', FakeWS);
+        stubNetwork({ direct: true, relay: 'ok' });
+        const unsub = provider().subscribe('SOLUSDT.P', '1h', () => {});
+        await vi.waitFor(() => expect(FakeWS.instances).toHaveLength(1));
+        expect(FakeWS.instances[0]!.url).toContain('fstream.binance.com/ws/solusdt@kline_1h');
+        unsub();
+    });
+
+    it('starts nothing when unsubscribed before the hosts have answered', async () => {
+        vi.useFakeTimers();
+        const FakeWS = makeFakeWS();
+        vi.stubGlobal('WebSocket', FakeWS);
+        const calls = stubNetwork({ direct: false, relay: 'ok' });
+        provider().subscribe('SOLUSDT.P', '1h', () => {})();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(FakeWS.instances).toHaveLength(0);
+        expect(klineCalls(calls)).toEqual([]);
     });
 });

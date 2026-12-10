@@ -20,6 +20,9 @@ export const TIMEFRAME_FAVORITES = ['5', '15', '30', '60', '240', 'D', 'W', 'M']
 
 const WATCHLIST_SEEN_KEY = 'chartlab.watchlist-seen';
 
+/** The app's own relay for Binance perpetuals (api/binance-futures.ts), used only where Binance cannot be reached. */
+export const BINANCE_FUTURES_RELAY = '/api/binance-futures';
+
 /**
  * Whether to open the watchlist on this boot: once per browser, on a screen wide enough for a side column.
  * After that the dock remembers what the visitor chose (open or closed), so the default never fights them.
@@ -50,7 +53,7 @@ export function buildWorkspaceOptions(p: EmbedParams, source: Source = DEFAULT_S
         providers: {
             // All four are registered, so the symbol picker can search any of them; `source` only
             // decides which one the chart opens on.
-            binance: () => new BinanceProvider(),
+            binance: () => new BinanceProvider({ futuresRelayUrl: BINANCE_FUTURES_RELAY }),
             hyperliquid: () => new HyperliquidProvider(),
             coinbase: () => new CoinbaseProvider(),
             bybit: () => new BybitProvider(),

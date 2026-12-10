@@ -25,9 +25,22 @@ const STREAM_STALL_MS = 15_000;
 /** How long the downloaded futures exchangeInfo answers per-symbol info (the chart's own
  *  symbol-info freshness); older, it is downloaded again. */
 const FUTURES_INFO_TTL_MS = 10 * 60_000;
+/** The futures contract types without an expiry. Binance lists its stock and commodity perpetuals as TradFi ones. */
+const PERPETUAL_CONTRACTS = new Set(['PERPETUAL', 'TRADIFI_PERPETUAL']);
 /** Reconnect backoff after an unexpected socket close. */
 const STREAM_RECONNECT_MS = 2_000;
 
+
+/** Options of a {@link BinanceProvider}. */
+export interface BinanceProviderOptions {
+    /**
+     * A base URL that serves the USD-M futures `ping`, `exchangeInfo` and `klines` endpoints on Binance's behalf,
+     * used only when `fapi.binance.com` cannot be reached (a network or DNS block). Binance publishes no futures
+     * mirror, so a host runs its own; a path such as `/api/binance-futures` keeps it same-origin. Live perpetual
+     * candles then come by polling, as a request relay carries no WebSocket.
+     */
+    futuresRelayUrl?: string;
+}
 
 /** One raw Binance kline row: `[openTime, open, high, low, close, volume, closeTime, …]`. */
 type RawKline = (string | number)[];
@@ -109,6 +122,18 @@ export function aggregate(sub: OHLCV[], bucketMs: number): OHLCV[] {
     return [...buckets.values()].sort((a, b) => a.time - b.time);
 }
 
+/** Whether `base` answers its `/ping` with JSON. A static host without a relay answers any path with its HTML page. */
+async function ping(base: string): Promise<boolean> {
+    try {
+        const res = await fetch(`${base}/ping`, { signal: AbortSignal.timeout(5000) });
+        if (!res.ok) return false;
+        await res.json();
+        return true;
+    } catch {
+        return false; // unreachable: the next endpoint in order may do
+    }
+}
+
 /** Largest native sub-timeframe (minutes) that evenly divides `targetMin`, or null. */
 function selectSubTf(targetMin: number): number | null {
     return NATIVE_MINUTES.filter((m) => m < targetMin && targetMin % m === 0).sort((a, b) => b - a)[0] ?? null;
@@ -118,7 +143,8 @@ function selectSubTf(targetMin: number): number | null {
  * Binance market-data provider, built from scratch on the public REST + WebSocket
  * APIs — no third-party market-data SDK. Serves spot and USDT-margined perpetual futures (`SYMBOL.P`),
  * paginates past the 1000-kline cap, falls back `api.binance.com → data-api.binance.vision → api.binance.us`,
- * and aggregates timeframes Binance doesn't serve natively (e.g. `45`, `180`). No API
+ * and aggregates timeframes Binance doesn't serve natively (e.g. `45`, `180`). Where `fapi.binance.com` is blocked,
+ * perpetuals can come through a host's own relay ({@link BinanceProviderOptions.futuresRelayUrl}). No API
  * key; live ticks stream from a native kline WebSocket (`subscribe`), with a poll
  * fallback for aggregated timeframes.
  *
@@ -130,11 +156,16 @@ export class BinanceProvider implements DataProvider {
     private spotBaseUrl: string | null = null;
     /** The in-flight endpoint probe, shared so concurrent first calls don't each ping. */
     private spotBaseProbe: Promise<string> | null = null;
+    /** The futures endpoint confirmed reachable, and the in-flight probe for it (see `futuresBase`). */
+    private futuresBaseUrl: string | null = null;
+    private futuresBaseProbe: Promise<string> | null = null;
     /** Cached symbol enumeration (exchangeInfo is large; fetch once). */
     private symbolsPromise: Promise<SymbolDescriptor[]> | null = null;
     /** The futures `exchangeInfo` (every contract, ~1.2 MB), shared by the symbol list and
      *  per-symbol info so it downloads once per {@link FUTURES_INFO_TTL_MS}, not per symbol. */
     private futuresInfo: { at: number; data: Promise<{ symbols?: BinanceSymbol[] }> } | null = null;
+
+    constructor(private readonly options: BinanceProviderOptions = {}) {}
 
     info(): ProviderInfo {
         return {
@@ -149,7 +180,7 @@ export class BinanceProvider implements DataProvider {
     async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
         try {
             const { apiSymbol, isFutures } = parseTicker(ticker);
-            const base = isFutures ? FUTURES_BASE : await this.spotBase();
+            const base = isFutures ? await this.futuresBase() : await this.spotBase();
             const tf = normalizeTf(timeframe);
 
             const nativeInterval = TF_TO_INTERVAL[tf];
@@ -271,6 +302,11 @@ export class BinanceProvider implements DataProvider {
 
         const open = async (): Promise<void> => {
             if (closed) return;
+            // A relay carries requests only, and a network that needs one blocks the futures socket too: poll.
+            if (isFutures && this.options.futuresRelayUrl && (await this.futuresBase()) !== FUTURES_BASE) {
+                if (!closed) polling = this.pollBars(ticker, timeframe, onBar);
+                return;
+            }
             const base = isFutures ? FUTURES_WS : await this.spotWsBase();
             if (closed) return; // unsubscribed during the host probe
             ws = new WebSocket(`${base}/ws/${stream}`);
@@ -311,6 +347,8 @@ export class BinanceProvider implements DataProvider {
             if (stopped) return;
             try {
                 const bars = await this.getBars(ticker, timeframe, { limit: 2 });
+                // Unsubscribed while the request was out: the handler may be drawing another market by now.
+                if (stopped) return;
                 for (const b of bars) onBar(b);
             } catch { /* transient — keep polling */ }
             if (!stopped) timer = setTimeout(() => void poll(), 3000);
@@ -334,7 +372,7 @@ export class BinanceProvider implements DataProvider {
     private futuresExchangeInfo(): Promise<{ symbols?: BinanceSymbol[] }> {
         const now = Date.now();
         if (!this.futuresInfo || now - this.futuresInfo.at >= FUTURES_INFO_TTL_MS) {
-            const data = this.json(`${FUTURES_BASE}/exchangeInfo`) as Promise<{ symbols?: BinanceSymbol[] }>;
+            const data = this.futuresBase().then((base) => this.json(`${base}/exchangeInfo`)) as Promise<{ symbols?: BinanceSymbol[] }>;
             const entry = { at: now, data };
             this.futuresInfo = entry;
             data.catch(() => {
@@ -347,7 +385,7 @@ export class BinanceProvider implements DataProvider {
     private async listFutures(): Promise<SymbolDescriptor[]> {
         const data = await this.futuresExchangeInfo();
         return (data.symbols ?? [])
-            .filter((s) => s.contractType === 'PERPETUAL' && s.status === 'TRADING')
+            .filter((s) => PERPETUAL_CONTRACTS.has(s.contractType ?? '') && s.status === 'TRADING')
             .map((s) => ({ ticker: `${s.symbol}.P`, description: `${s.baseAsset} / ${s.quoteAsset} Perpetual`, type: 'futures' }));
     }
 
@@ -396,13 +434,12 @@ export class BinanceProvider implements DataProvider {
         base: string,
         params: { symbol: string; interval: string; limit?: number; startTime?: number; endTime?: number },
     ): Promise<RawKline[]> {
-        const url = new URL(`${base}/klines`);
-        url.searchParams.set('symbol', params.symbol);
-        url.searchParams.set('interval', params.interval);
-        if (params.limit) url.searchParams.set('limit', String(Math.min(params.limit, 1000)));
-        if (params.startTime != null) url.searchParams.set('startTime', String(params.startTime));
-        if (params.endTime != null) url.searchParams.set('endTime', String(params.endTime));
-        const data = await this.json(url.toString());
+        // Not `new URL`: a relay base may be a same-origin path.
+        const query = new URLSearchParams({ symbol: params.symbol, interval: params.interval });
+        if (params.limit) query.set('limit', String(Math.min(params.limit, 1000)));
+        if (params.startTime != null) query.set('startTime', String(params.startTime));
+        if (params.endTime != null) query.set('endTime', String(params.endTime));
+        const data = await this.json(`${base}/klines?${query.toString()}`);
         if (!Array.isArray(data)) return [];
         // Binance returns an array OF arrays; guard against a malformed flat array.
         if (data.length > 0 && !Array.isArray(data[0])) return [];
@@ -420,13 +457,6 @@ export class BinanceProvider implements DataProvider {
     private spotBase(): Promise<string> {
         if (this.spotBaseUrl) return Promise.resolve(this.spotBaseUrl);
         if (!this.spotBaseProbe) {
-            const ping = async (url: string): Promise<boolean> => {
-                try {
-                    return (await fetch(`${url}/ping`, { signal: AbortSignal.timeout(5000) })).ok;
-                } catch {
-                    return false; // unreachable: the next endpoint in order may do
-                }
-            };
             this.spotBaseProbe = (async () => {
                 try {
                     const [primary, mirror] = [ping(SPOT_BASE), ping(SPOT_BASE_MIRROR)];
@@ -440,6 +470,31 @@ export class BinanceProvider implements DataProvider {
             })();
         }
         return this.spotBaseProbe;
+    }
+
+    /**
+     * The futures REST base: Binance's own host, else the configured relay when that host cannot be reached. Both
+     * are pinged at once and Binance wins when it answers. A confirmed base is cached; when neither answers, the
+     * probe is cleared so a later call checks again.
+     */
+    private futuresBase(): Promise<string> {
+        const relay = this.options.futuresRelayUrl;
+        if (!relay) return Promise.resolve(FUTURES_BASE);
+        if (this.futuresBaseUrl) return Promise.resolve(this.futuresBaseUrl);
+        if (!this.futuresBaseProbe) {
+            this.futuresBaseProbe = (async () => {
+                try {
+                    const [direct, relayed] = [ping(FUTURES_BASE), ping(relay)];
+                    if (await direct) return (this.futuresBaseUrl = FUTURES_BASE);
+                    if (await relayed) return (this.futuresBaseUrl = relay);
+                    console.warn(`[vela] Binance: neither fapi.binance.com nor the futures relay (${relay}) answered.`);
+                    return FUTURES_BASE; // give up; let the actual request surface the error
+                } finally {
+                    this.futuresBaseProbe = null;
+                }
+            })();
+        }
+        return this.futuresBaseProbe;
     }
 
     private async json(url: string): Promise<unknown> {

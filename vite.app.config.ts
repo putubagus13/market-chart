@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import { relay } from './api/binance-futures';
+import { binanceRelayDev } from './scripts/binance-relay-dev.mjs';
 import { velaUiSource } from './scripts/vela-ui-source.mjs';
 
 /**
@@ -24,6 +26,6 @@ function emitNotices(): Plugin {
 export default defineConfig({
     root: 'app',
     server: { port: 5192, strictPort: true },
-    plugins: [velaUiSource(), emitNotices()],
+    plugins: [velaUiSource(), binanceRelayDev(relay), emitNotices()],
     build: { outDir: 'dist', emptyOutDir: true },
 });
