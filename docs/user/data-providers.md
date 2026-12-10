@@ -94,13 +94,62 @@ Registering or replacing a provider on a chart that was given a **custom feed** 
 
 ## The bundled Binance provider
 
-`@luxalgo/vela/providers/binance` is a from-scratch Binance provider (no third-party SDK). It serves spot and USDT-margined perpetual futures (`SYMBOL.P`), paginates past Binance's 1000-candle cap, falls back from `api.binance.com` to `api.binance.us`, and aggregates timeframes Binance doesn't serve natively (e.g. `45`, `180`). No API key. Live ticks stream from a native **kline WebSocket** (spot `stream.binance.com`, perpetuals `fstream.binance.com`), with an automatic **poll fallback** if the socket can't deliver — e.g. where Binance futures streams are geo-restricted — and for aggregated timeframes that have no native stream.
+`@luxalgo/vela/providers/binance` is a from-scratch Binance provider (no third-party SDK, no API key). It serves spot pairs as plain tickers (`BTCUSDT`) and USDⓈ-M perpetual futures with a `.P` suffix (`BTCUSDT.P`), including Binance's stock and commodity perpetuals (`XAUUSDT.P`, `TSLAUSDT.P`). It pages past Binance's 1000-candle cap and builds timeframes Binance does not serve natively (such as `45` and `180`) from smaller candles.
+
+Live candles stream from Binance's kline WebSocket. The provider polls every 3 seconds instead when a timeframe has no native stream, or when the socket delivers no candle within 15 seconds.
 
 ```js
 import { BinanceProvider } from '@luxalgo/vela/providers/binance';
 chart.data.registerProvider('binance', new BinanceProvider());
 // BTCUSDT, ETHUSDT, … (spot) and BTCUSDT.P, ETHUSDT.P, … (perpetuals)
 ```
+
+### Where Binance is blocked
+
+Some networks block Binance's hosts. Spot and perpetuals behave differently there:
+
+- **Spot** needs no setup. The provider uses `api.binance.com`, then Binance's market-data mirror `data-api.binance.vision` (same markets), and only then `api.binance.us`, which lists different markets.
+- **Perpetuals** have no mirror. To load them, host a relay and pass its address.
+
+```js
+new BinanceProvider({ futuresRelayUrl: '/api/binance-futures' });
+```
+
+The provider still asks `fapi.binance.com` first, and uses the relay only when that host does not answer. Through a relay, live candles come by polling, because the relay carries no WebSocket.
+
+The relay answers three `GET` requests under the address you pass. Forward each one to `https://fapi.binance.com/fapi/v1`, and return Binance's status and JSON body:
+
+| Request | Query parameters to forward |
+|---|---|
+| `/ping` | None. An answer that is not JSON counts as no relay. |
+| `/exchangeInfo` | None |
+| `/klines` | `symbol`, `interval`, `limit`, `startTime`, `endTime` |
+
+The following handler uses the web-standard `Request` and `Response`. How you route the three paths to it depends on your host.
+
+```js
+const UPSTREAM = 'https://fapi.binance.com/fapi/v1';
+const ENDPOINTS = new Set(['ping', 'exchangeInfo', 'klines']);
+
+export default {
+    async fetch(request) {
+        const { pathname, search } = new URL(request.url);
+        const endpoint = pathname.split('/').pop();
+        if (!ENDPOINTS.has(endpoint)) return new Response('Not found', { status: 404 });
+        const upstream = await fetch(`${UPSTREAM}/${endpoint}${search}`);
+        return new Response(upstream.body, { status: upstream.status, headers: { 'content-type': 'application/json' } });
+    },
+};
+```
+
+Before you deploy a relay:
+
+- Run it in a region that Binance serves. Binance refuses some countries, including the United States, with HTTP 451.
+- Cache answers briefly: a few seconds for `klines`, minutes for `exchangeInfo`. Everyone who uses the relay shares its Binance rate limit.
+- Forward only these three paths, so that nobody can use the relay as an open proxy.
+- Check that Binance's terms and your local rules allow you to relay its data.
+
+For a version with caching and a pinned region, see `api/binance-futures.ts` and `vercel.json` in the repository.
 
 ## The bundled Coinbase provider
 
