@@ -25,6 +25,18 @@ export const SIM_CSS = css`@layer vela.chrome {
 .vela-sim-note { color: ${t.fg.muted}; line-height: 1.45; margin: 0 0 10px; }
 .vela-sim-sides:where(:not([hidden])) { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
 .vela-sim-sides > * { width: 100%; justify-content: center; }
+.vela-sim-sides[data-chosen] > [aria-pressed='false'] { opacity: 0.45; }
+/* The order ticket: captions, the hints under its fields, quick leverages, the summary and what is in the way. */
+.vela-sim-caption { color: ${t.fg.muted}; font-size: 11px; }
+.vela-sim-hint:where(:not([hidden])) { margin-top: -4px; text-align: end; color: ${t.fg.muted}; font-size: 11px; font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
+.vela-sim-quick:where(:not([hidden])) { display: flex; gap: 3px; }
+.vela-sim-quick > * { flex: 1; justify-content: center; min-width: 0; }
+.vela-sim-summary { border-top: 1px dashed ${t.border}; padding-top: 8px; }
+.vela-sim-warnings:where(:not([hidden])) { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+/* Sticks to the foot of the page (over its padding), so the button and what stops it are seen without scrolling. */
+.vela-sim-submit:where(:not([hidden])) { position: sticky; bottom: -10px; margin: 0 -10px -10px; padding: 8px 10px 10px; border-top: 1px solid ${t.border}; background: ${t.bg}; }
+.vela-sim-warning:where(:not([hidden])) { display: flex; align-items: center; gap: 8px; color: ${t.danger}; line-height: 1.4; }
+.vela-sim-warning > span { flex: 1; min-width: 0; }
 .vela-sim-grid:where(:not([hidden])) { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 8px 0 12px; }
 .vela-sim-grid dt { color: ${t.fg.muted}; }
 .vela-sim-grid dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; unicode-bidi: isolate; color: ${t.fg.bright}; }

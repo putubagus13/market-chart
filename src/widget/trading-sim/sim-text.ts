@@ -1,6 +1,7 @@
 // The simulator's interface text, shared by the session (its toasts) and the views.
 import { msg } from '../../core/i18n/message';
 import type { MessageLike } from '../../core/i18n/types';
+import type { WidgetContext } from '../contributions';
 import type { PendingKind, TradeSide } from './sim-engine';
 
 export const TEXT = {
@@ -14,18 +15,12 @@ export const TEXT = {
     buy: msg('widget.sim.buy', 'Buy'),
     sell: msg('widget.sim.sell', 'Sell'),
     draftHint: msg('widget.sim.draftHint', 'Drag the stop and target on the chart, then place the order.'),
-    entry: msg('widget.sim.entry', 'Entry'),
     stop: msg('widget.sim.stop', 'Stop loss'),
     target: msg('widget.sim.target', 'Take profit'),
-    rr: msg('widget.sim.rr', 'Risk : reward'),
-    risk: msg('widget.sim.risk', 'Risk'),
-    reward: msg('widget.sim.reward', 'Reward'),
     pips: msg('widget.sim.pips', '{value} pips'),
-    place: msg('widget.sim.place', 'Place order'),
     cancel: msg('widget.sim.cancel', 'Cancel'),
     wrongSide: msg('widget.sim.wrongSide', 'The stop and the target must sit on opposite sides of the entry.'),
     noPrice: msg('widget.sim.noPrice', 'No price at the replay cursor yet'),
-    side: msg('widget.sim.side', 'Side'),
     long: msg('widget.sim.long', 'Long'),
     short: msg('widget.sim.short', 'Short'),
     noPositions: msg('widget.sim.noPositions', 'No open positions.'),
@@ -61,13 +56,10 @@ export const TEXT = {
     importVersion: msg('widget.sim.importVersion', 'That backup was made by a newer version.'),
     evidenceFailed: msg('widget.sim.evidenceFailed', "Could not save the trade's candles or screenshots. The simulator keeps working."),
     cancelledToast: msg('widget.sim.cancelledToast', '{count, plural, one {# open trade or order was} other {# open trades or orders were}} cancelled: the replay moved'),
-    orderType: msg('widget.sim.orderType', 'Order type'),
     market: msg('widget.sim.market', 'Market'),
-    limit: msg('widget.sim.limit', 'Limit'),
     limitPrice: msg('widget.sim.limitPrice', 'Limit price'),
     limitInvalid: msg('widget.sim.limitInvalid', 'A limit price must be a positive number'),
     limitAtPrice: msg('widget.sim.limitAtPrice', 'A limit price must differ from the current price. Choose Market to trade at it.'),
-    kind: msg('widget.sim.kind', 'Type'),
     buyLimit: msg('widget.sim.kind.buyLimit', 'Buy limit'),
     buyStop: msg('widget.sim.kind.buyStop', 'Buy stop'),
     sellLimit: msg('widget.sim.kind.sellLimit', 'Sell limit'),
@@ -88,7 +80,50 @@ export const TEXT = {
     historySymbol: msg('widget.sim.history.symbol', 'Symbol'),
     historyAllSymbols: msg('widget.sim.history.allSymbols', 'All symbols'),
     historyNoMatch: msg('widget.sim.history.noMatch', 'No trades match these filters.'),
+    liquidation: msg('widget.sim.liquidation', 'Liquidation'),
+    liquidated: msg('widget.sim.outcome.liquidated', 'Liquidated'),
+    closeAgain: msg('widget.sim.line.closeAgain', 'Click again to close'),
+    warnMargin: msg('widget.sim.warn.margin', 'Not enough available balance for this size.'),
+    warnNoBalance: msg('widget.sim.warn.noBalance', 'This account has no balance left. Raise its start balance in the account settings.'),
+    warnAmount: msg('widget.sim.warn.amount', 'Enter an amount above 0.'),
+    warnLiquidation: msg('widget.sim.warn.liquidation', 'The stop is beyond the liquidation price: the position would be liquidated first.'),
+    buyLong: msg('widget.sim.ticket.buy', 'Buy / Long'),
+    sellShort: msg('widget.sim.ticket.sell', 'Sell / Short'),
+    pickSide: msg('widget.sim.ticket.pickSide', 'Choose Buy or Sell to plan an order on the chart.'),
+    limitOrStop: msg('widget.sim.ticket.limitOrStop', 'Limit / Stop'),
+    sizeFrom: msg('widget.sim.ticket.sizeFrom', 'Position size from'),
+    modeMargin: msg('widget.sim.ticket.margin', 'Margin $'),
+    modeRiskPct: msg('widget.sim.ticket.riskPct', 'Risk %'),
+    modeRiskUsd: msg('widget.sim.ticket.riskUsd', 'Risk $'),
+    amount: msg('widget.sim.ticket.amount', 'Amount'),
+    leverage: msg('widget.sim.ticket.leverage', 'Leverage'),
+    times: msg('widget.sim.times', '{leverage}x'),
+    timesUnit: msg('widget.sim.timesUnit', 'x'),
+    ofBalance: msg('widget.sim.ticket.ofBalance', '= {pct}% of balance'),
+    atRisk: msg('widget.sim.ticket.atRisk', '= {money} at risk'),
+    available: msg('widget.sim.ticket.available', 'Available {money}'),
+    positionValue: msg('widget.sim.ticket.positionValue', 'Position value'),
+    margin: msg('widget.sim.ticket.marginUsed', 'Margin'),
+    liqPrice: msg('widget.sim.ticket.liqPrice', 'Liquidation price'),
+    atTarget: msg('widget.sim.ticket.atTarget', 'At take profit'),
+    atStop: msg('widget.sim.ticket.atStop', 'At stop loss'),
+    atLiquidation: msg('widget.sim.ticket.atLiquidation', 'At liquidation'),
+    fees: msg('widget.sim.ticket.fees', 'Fees (estimate)'),
+    placeBuy: msg('widget.sim.ticket.placeBuy', 'Place buy order'),
+    placeSell: msg('widget.sim.ticket.placeSell', 'Place sell order'),
+    useLeverage: msg('widget.sim.ticket.useLeverage', 'Use {leverage}x'),
+    useAmount: msg('widget.sim.ticket.useAmount', 'Use {money}'),
+    accountSettings: msg('widget.sim.ticket.accountSettings', 'Account settings'),
+    priceInvalid: msg('widget.sim.ticket.priceInvalid', 'A price must be a positive number.'),
+    amountInvalid: msg('widget.sim.ticket.amountInvalid', 'An amount must be a positive number.'),
+    leverageInvalid: msg('widget.sim.ticket.leverageInvalid', 'Leverage must be between 1 and 150.'),
 };
+
+/** `$1,234.50` and `−$100.00`; with `sign`, a gain is written with its plus. */
+export function fmtMoney(ctx: Pick<WidgetContext, 'i18n'>, value: number, sign = false): string {
+    const mark = value <= -0.005 ? '\u2212' : sign && value >= 0.005 ? '+' : '';
+    return `${mark}$${ctx.i18n.format.price(Math.abs(value), { decimals: 2, grouping: true })}`;
+}
 
 /** What a waiting order is called: its side, and whether it waits for a better or a worse price. */
 export function kindLabel(side: TradeSide, kind: PendingKind): MessageLike {

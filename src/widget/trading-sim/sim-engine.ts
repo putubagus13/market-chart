@@ -175,7 +175,7 @@ export function validLevels(o: Pick<OpenOrder, 'side' | 'entry' | 'sl' | 'tp'>):
  * Where a trade leaves against itself: its stop, or its liquidation price when the price reaches
  * that first. A stop on the liquidation price is a liquidation.
  */
-export function adverseLevel(t: SimTrade): { price: number; liquidated: boolean } {
+export function adverseLevel(t: Pick<SimTrade, 'side' | 'entry' | 'sl' | 'leverage'>): { price: number; liquidated: boolean } {
     if (!isLeverage(t.leverage)) return { price: t.sl, liquidated: false };
     const price = liquidationPrice(t.side, t.entry, t.leverage);
     const stopIsBeyond = (price - t.sl) * dir(t.side) >= -t.entry * 1e-9;

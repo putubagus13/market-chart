@@ -1,5 +1,5 @@
-// What the user is doing in the trade simulator, with no view attached: the position being drawn,
-// the order settings, the replay it all runs on, and every action. Views read it, call it, and
+// What the user is doing in the trade simulator, with no view attached: the order being written,
+// the replay it all runs on, the lines on the chart, and every action. Views read it, call it, and
 // render again when it says something changed.
 import type { Vela } from '../../Vela';
 import type { OHLCV } from '../../core/model/ohlcv';
@@ -10,7 +10,12 @@ import { priceDecimals } from '../price-decimals';
 import { timeframeMs } from '../timeframe';
 import type { MethodBook } from './methods';
 import { METHOD_TEXT } from './method-cards';
-import { resultR, validLevels, type SimTrade, type SimulationEngine, type StopMove, type TradeSide } from './sim-engine';
+import { resultR, type SimTrade, type SimulationEngine, type StopMove, type TradeSide } from './sim-engine';
+import { accountState as accountFigures, resolveAccount, type Account, type AccountState } from './account';
+import { amountIn, cleanPrefs, defaultPrefs, quoteTicket, type TicketPrefs, type TicketQuote, type TicketWarning } from './ticket';
+import type { SizeMode } from './money';
+import { parseLineId, simOrderLines, type SimDraft, type SimLinesText } from './sim-lines';
+import { signedR } from './sim-stats-model';
 import type { PipSizes } from './pip-sizes';
 import type { TradeEvidence } from './trade-evidence';
 import { afterPaint, captureShot } from './trade-shot';
@@ -19,7 +24,7 @@ import { cleanNote, parseTags } from './trade-labels';
 import { buildBackup, buildDataset, parseBackup } from './trade-archive';
 import { extrasOf } from './sim-storage';
 import { downloadText } from './download';
-import { TEXT } from './sim-text';
+import { TEXT, fmtMoney } from './sim-text';
 
 /** Test seams: how a screenshot is taken and how the session waits for the chart to repaint. */
 export interface SessionOptions {
@@ -38,8 +43,8 @@ const DEFAULT_RR = 2;
 const LIMIT_OFFSET_ATR = 0.5;
 /** Bars of history behind the cursor for the average true range. */
 const ATR_BARS = 14;
-/** How far right of the entry the position box reaches, in bars. */
-const BOX_BARS = 25;
+/** Room kept right of a new order's bar, in bars, for its bands and tags. */
+const ROOM_BARS = 28;
 /** How long Continue waits for the method's symbol and timeframe to load before giving up. */
 const MARKET_WAIT_MS = 15_000;
 
@@ -69,33 +74,16 @@ async function barsUpTo(chart: Vela, symbol: string, timeframe: string, to: numb
     return bars.filter((b) => b.time <= to);
 }
 
-/** A trade's drawing: on which chart (drawing ids are per chart) and where its box sits in time. */
-interface DrawingRef {
-    chart: Vela;
-    id: string;
-    entryTime: number;
-    endTime: number;
-}
+/** `level` the same distance on the other side of `entry`; a price never reaches zero. */
+const mirrored = (entry: number, level: number): number => (2 * entry > level ? 2 * entry - level : entry / 2);
 
-interface Draft {
-    drawingId: string;
-    entryTime: number;
-}
-
-/** The levels a position drawing shows: entry, stop, target, and the side they make. */
-export interface DraftLevels {
-    entry: number;
-    sl: number;
-    tp: number;
-    side: TradeSide;
-}
-
-function levelsOf(chart: Vela, id: string): DraftLevels | null {
-    const d = chart.drawings.all().find((x) => x.id === id);
-    const [e, s, tg] = d?.anchors ?? [];
-    if (!e || !s || !tg) return null;
-    return { entry: e.price, sl: s.price, tp: tg.price, side: tg.price >= e.price ? 'long' : 'short' };
-}
+/** What stops an order from being placed, said in a sentence. */
+const REFUSALS: Record<Exclude<TicketWarning['kind'], 'liquidation'>, MessageLike> = {
+    levels: TEXT.wrongSide,
+    amount: TEXT.warnAmount,
+    'no-balance': TEXT.warnNoBalance,
+    margin: TEXT.warnMargin,
+};
 
 const stamp = (): string => new Date().toISOString().slice(0, 10);
 
@@ -111,9 +99,11 @@ export class SimSession {
     /** Counts Continue requests, so a newer one (or closing the panel) cancels an older one still waiting. */
     private continueSeq = 0;
     private cancelWait: (() => void) | null = null;
-    private draft: Draft | null = null;
-    /** The drawing of each open trade. */
-    private readonly drawingOf = new Map<string, DrawingRef>();
+    private draftState: SimDraft | null = null;
+    /** Trades that just closed: their lines stay until the closing screenshot is taken. */
+    private closing: SimTrade[] = [];
+    /** The open trade whose × was clicked once. */
+    private armed: string | null = null;
     private latest: OHLCV | null = null;
     /** The newest revealed bar of each market this replay has shown, keyed by `marketKey`. */
     private readonly lastOf = new Map<string, OHLCV>();
@@ -126,8 +116,6 @@ export class SimSession {
     private readonly noPlanShot = new Set<string>();
     private type: 'market' | 'limit' = 'market';
     private readonly trailing = { on: false, pct: 1 };
-    /** Set while a stop is written to the chart, so the resulting edit event is not read back as the user's. */
-    private syncing = false;
     /** Whether an exported backup carries the screenshots. */
     includeShots = true;
 
@@ -146,7 +134,6 @@ export class SimSession {
             }),
             engine.subscribe(() => {
                 this.ctx.stateChanged();
-                this.syncStopDrawings();
                 this.changed();
             }),
             pips.subscribe(() => {
@@ -160,8 +147,6 @@ export class SimSession {
                 }
             }),
             engine.onFill((trade) => {
-                const ref = this.drawingOf.get(trade.id);
-                if (ref) ref.chart.drawings.lock(ref.id, false); // a running trade's stop can be dragged
                 const price = this.ctx.i18n.format.price(trade.entry, { decimals: priceDecimals(trade.entry, trade.pip) });
                 this.ctx.toast(this.ctx.i18n.t(TEXT.filledToast, { symbol: trade.symbol, price }), 'info');
             }),
@@ -216,11 +201,6 @@ export class SimSession {
         return this.places;
     }
 
-    /** Tick size of the market the draft is on; 0 before a first draft. */
-    get pip(): number {
-        return this.tick;
-    }
-
     get orderType(): 'market' | 'limit' {
         return this.type;
     }
@@ -234,8 +214,60 @@ export class SimSession {
         return this.problem;
     }
 
-    draftLevels(): DraftLevels | null {
-        return this.current && this.draft ? levelsOf(this.current, this.draft.drawingId) : null;
+    /** The order being written, or null. */
+    get draft(): SimDraft | null {
+        return this.draftState;
+    }
+
+    /** How orders are sized: what was last used, or 1% of the active account's start balance at 10x. */
+    get prefs(): TicketPrefs {
+        return extrasOf(this.ctx).ticket ?? defaultPrefs(this.account());
+    }
+
+    /** Change the sizing. A value that cannot be used changes nothing. */
+    setPrefs(patch: Partial<TicketPrefs>): void {
+        const next = cleanPrefs({ ...this.prefs, ...patch });
+        if (!next) return;
+        extrasOf(this.ctx).ticket = next;
+        this.problem = null;
+        this.ctx.stateChanged();
+        this.changed();
+    }
+
+    /** Change what the amount means. With a draft the position stays the size it is: a number never changes meaning. */
+    setSizeMode(mode: SizeMode): void {
+        const prefs = this.prefs;
+        if (mode === prefs.mode) return;
+        const draft = this.draftState;
+        const quote = this.quote();
+        const account = this.account();
+        const { balance } = this.accountState();
+        const same = draft && quote ? amountIn(mode, quote.notional, { entry: draft.entry, stop: draft.sl, leverage: prefs.leverage, feeRate: account.feeRate, balance }) : null;
+        const fresh = mode === 'riskPct' ? 1 : mode === 'margin' ? account.startBalance / 10 : account.startBalance / 100;
+        this.setPrefs({ mode, amount: same ?? fresh });
+    }
+
+    /** The active method's account (the "No method" one without a method). */
+    private account(): Account {
+        return resolveAccount(this.methods.accountOf(this.methods.activeId));
+    }
+
+    /** The active account's balance, equity and margin. */
+    accountState(): AccountState {
+        const id = this.methods.activeId;
+        // A trade of a deleted method belongs to "No method".
+        const mine = (x: { methodId?: string }): boolean => (this.methods.has(x.methodId) ? x.methodId! : null) === id;
+        const { history, openTrades, pendingOrders } = this.engine;
+        return accountFigures(this.account(), { closed: history.filter(mine), open: openTrades.filter(mine), pending: pendingOrders.filter(mine) }, (symbol) => this.lastBarOf(symbol)?.close);
+    }
+
+    /** What the draft would cost and pay; null without a draft. */
+    quote(): TicketQuote | null {
+        const d = this.draftState;
+        if (!d) return null;
+        const close = this.lastBarOf(d.symbol)?.close;
+        const entry = d.type === 'market' && close !== undefined ? close : d.entry;
+        return quoteTicket({ side: d.side, entry, sl: d.sl, tp: d.tp }, this.prefs, this.account(), this.accountState());
     }
 
     // ── notices ────────────────────────────────────────────────
@@ -259,6 +291,7 @@ export class SimSession {
     }
 
     private changed(): void {
+        this.drawLines();
         for (const cb of this.changeListeners) cb();
     }
 
@@ -272,29 +305,37 @@ export class SimSession {
 
     // ── the chart and the replay ───────────────────────────────
 
-    /** Follow the active chart: its bars close trades, its drawings carry the draft. */
+    /** Follow the active chart: its bars close trades, its order lines show and move the orders. */
     bindChart(chart: Vela): void {
         if (chart === this.current) return;
         for (const off of this.chartOffs.splice(0)) off();
+        this.current?.orderLines.clear();
         this.current = chart;
+        this.armed = null;
         this.chartOffs.push(
             chart.on('bar', (bar) => this.onBar(bar)),
-            chart.on('drawing:edited', (e) => {
-                if (e.id === this.draft?.drawingId) this.changed();
-                else this.reconcileDrawing(chart, e.id);
-            }),
-            chart.on('drawing:removed', (e) => {
-                if (e.id === this.draft?.drawingId) {
-                    this.draft = null;
-                    this.changed();
-                }
-                // A trade whose drawing was deleted keeps running without one.
-                for (const [tradeId, ref] of this.drawingOf) if (ref.chart === chart && ref.id === e.id) this.drawingOf.delete(tradeId);
-            }),
-            chart.on('market:changed', () => this.changed()),
+            chart.on('orderLine:drag', (e) => this.onLineMove(e.id, e.price, false)),
+            chart.on('orderLine:drop', (e) => this.onLineMove(e.id, e.price, true)),
+            chart.on('orderLine:close', (e) => this.onLineClose(e.id)),
+            chart.on('market:changed', () => this.onMarketChanged()),
             chart.on('locale:changed', () => this.changed()),
         );
+        this.dropForeignDraft();
         this.changed();
+    }
+
+    private onMarketChanged(): void {
+        this.armed = null;
+        this.dropForeignDraft();
+        this.changed();
+    }
+
+    /** A draft is written against one market's price: it does not follow the chart to another. */
+    private dropForeignDraft(): void {
+        const d = this.draftState;
+        if (!d || !this.current || this.marketKey(this.current.market.symbol ?? '') === this.marketKey(d.symbol)) return;
+        this.draftState = null;
+        this.problem = null;
     }
 
     private onBar(bar: OHLCV): void {
@@ -304,25 +345,100 @@ export class SimSession {
         this.seenBar = bar;
         const { symbol = '', timeframe = '' } = chart.market;
         this.lastOf.set(this.marketKey(symbol), bar);
+        // A market order enters at the close: its draft follows it.
+        const draft = this.draftState;
+        if (draft?.type === 'market' && this.marketKey(draft.symbol) === this.marketKey(symbol)) this.draftState = { ...draft, entry: bar.close, time: bar.time };
         // The candle joins the windows first, so the bar that closes a trade is in its window.
         this.evidence.append(symbol, timeframe, toCandle(bar));
         const done = this.engine.onBar(symbol, timeframe, bar);
         for (const trade of done) {
-            const ref = this.drawingOf.get(trade.id);
-            this.drawingOf.delete(trade.id);
-            void this.finishTrade(trade, ref);
-            const outcome = this.ctx.i18n.t(trade.outcome === 'tp' ? TEXT.outcomeTp : TEXT.outcomeSl);
+            void this.finishTrade(trade);
+            const outcome = this.ctx.i18n.t(trade.liquidated ? TEXT.liquidated : trade.outcome === 'tp' ? TEXT.outcomeTp : TEXT.outcomeSl);
             const r = this.ctx.i18n.format.price(resultR(trade), { decimals: 2 });
             this.ctx.toast(this.ctx.i18n.t(TEXT.closedToast, { symbol: trade.symbol, outcome, r }), trade.outcome === 'tp' ? 'success' : 'error');
         }
-        if (!done.length && this.engine.openTrades.length) this.changed();
+        if (this.draftState || (!done.length && this.engine.openTrades.length)) this.changed();
+    }
+
+    // ── the lines on the chart ─────────────────────────────────
+
+    /** Set the chart's order lines to what the simulator holds now. */
+    private drawLines(): void {
+        const chart = this.current;
+        if (!chart) return;
+        const quote = this.quote();
+        const sized = quote && quote.notional > 0 && !quote.warnings.some((w) => w.kind === 'levels');
+        chart.orderLines.set(
+            simOrderLines({
+                symbol: chart.market.symbol ?? '',
+                sameMarket: (a, b) => this.marketKey(a) === this.marketKey(b),
+                draft: this.draftState,
+                draftLeverage: this.prefs.leverage,
+                draftMoney: sized ? { notional: quote.notional, leverage: this.prefs.leverage, feeRate: this.account().feeRate } : null,
+                pending: this.engine.pendingOrders,
+                open: this.engine.openTrades,
+                closing: this.closing,
+                armed: this.armed,
+                priceOf: (symbol) => this.lastBarOf(symbol)?.close,
+                text: this.linesText(),
+                money: (value, sign) => fmtMoney(this.ctx, value, sign),
+                ratio: (r) => signedR(this.ctx.i18n.format, r),
+            }),
+        );
+    }
+
+    private linesText(): SimLinesText {
+        const t = (message: MessageLike): string => this.ctx.i18n.t(message);
+        return {
+            buy: t(TEXT.buy),
+            sell: t(TEXT.sell),
+            long: t(TEXT.long),
+            short: t(TEXT.short),
+            buyLimit: t(TEXT.buyLimit),
+            buyStop: t(TEXT.buyStop),
+            sellLimit: t(TEXT.sellLimit),
+            sellStop: t(TEXT.sellStop),
+            takeProfit: t(TEXT.outcomeTp),
+            stopLoss: t(TEXT.outcomeSl),
+            liquidation: t(TEXT.liquidation),
+            closeAgain: t(TEXT.closeAgain),
+            times: (leverage) => this.ctx.i18n.t(TEXT.times, { leverage: String(leverage) }),
+        };
+    }
+
+    /** A dragged line: the draft follows it as it moves; a running trade takes its stop when it is let go. */
+    private onLineMove(id: string, price: number, dropped: boolean): void {
+        const line = parseLineId(id);
+        if (!line || line.part === 'liq') return;
+        this.armed = null;
+        if (line.owner === 'draft') this.setDraft(line.part === 'entry' ? { entry: price } : line.part === 'tp' ? { tp: price } : { sl: price });
+        else if (dropped && line.owner === 'open' && line.part === 'sl') {
+            this.moveStop(line.orderId!, price);
+            this.changed(); // set again either way: a refused move puts the line back
+        }
+    }
+
+    /** The × of a line: drop the draft or the waiting order at once; a running trade closes on the second click. */
+    private onLineClose(id: string): void {
+        const line = parseLineId(id);
+        if (!line) return;
+        if (line.owner === 'draft') this.cancelDraft();
+        else if (line.owner === 'pending') this.cancelPendingOrder(line.orderId!);
+        else if (line.owner === 'open') {
+            if (this.armed === line.orderId) {
+                this.armed = null;
+                this.closeTrade(line.orderId!);
+            } else {
+                this.armed = line.orderId;
+                this.changed();
+            }
+        }
     }
 
     /** A replay that seeks or ends takes its open trades and the draft with it. */
     private onReplayMoved(): void {
         const dropped = this.engine.cancelOpen();
         const waiting = this.engine.cancelAllPending(this.latest?.time ?? 0);
-        for (const t of [...dropped, ...waiting]) this.dropDrawing(this.drawingOf.get(t.id));
         // A trade the replay cancelled has no result, so nothing of it is kept; an order that never
         // filled keeps its candles but not the plan's screenshot.
         for (const t of dropped) {
@@ -334,11 +450,11 @@ export class SimSession {
             void this.evidence.removeShot(o.id, 'open');
             void this.evidence.finish(o.id);
         }
-        this.drawingOf.clear();
-        this.cancelDraft();
+        this.armed = null;
         this.latest = null;
         this.lastOf.clear();
         this.seenBar = null;
+        this.cancelDraft();
         const count = dropped.length + waiting.length;
         if (count) this.ctx.toast(this.ctx.i18n.t(TEXT.cancelledToast, { count }), 'info');
         this.changed();
@@ -379,28 +495,21 @@ export class SimSession {
         }
     }
 
-    /**
-     * A trade ended: stop its window at this bar, take the closing screenshot while its plan is still
-     * drawn, then remove the drawing.
-     */
-    private async finishTrade(trade: SimTrade, ref: DrawingRef | undefined): Promise<void> {
+    /** A trade ended: stop its window at this bar, and take the closing screenshot while its lines are still drawn. */
+    private async finishTrade(trade: SimTrade): Promise<void> {
         const saved = this.evidence.finish(trade.id);
         // A picture of another market would be no record of this trade.
         const onChart = this.marketKey(this.current?.market.symbol ?? '') === this.marketKey(trade.symbol);
+        this.closing = [...this.closing, trade];
+        this.drawLines();
         try {
             if (onChart) await this.shoot(trade.id, 'close');
             await saved;
         } finally {
-            this.dropDrawing(ref);
+            this.closing = this.closing.filter((t) => t !== trade);
             this.shotsChanged(trade.id);
             this.changed();
         }
-    }
-
-    private dropDrawing(ref: DrawingRef | undefined): void {
-        if (!ref) return;
-        ref.chart.drawings.lock(ref.id, false);
-        ref.chart.drawings.remove(ref.id);
     }
 
     // ── placing an order ───────────────────────────────────────
@@ -423,6 +532,8 @@ export class SimSession {
         this.latest = last;
         this.lastOf.set(this.marketKey(symbol), last);
         const info = await chart.data.symbolInfo(symbol).catch(() => undefined);
+        // The chart may have moved on while the bars loaded.
+        if (chart !== this.current || !this.replayActive || this.marketKey(chart.market.symbol ?? '') !== this.marketKey(symbol)) return;
         const mintick = typeof info?.mintick === 'number' && info.mintick > 0 ? info.mintick : undefined;
         this.places = priceDecimals(last.close, mintick);
         // The trade keeps the tick size; a user pip size applies only where results are read.
@@ -435,20 +546,11 @@ export class SimSession {
         const entry = this.type === 'limit' ? last.close - d * atr * LIMIT_OFFSET_ATR : last.close;
         const sl = entry - d * atr * STOP_ATR;
         const tp = entry + d * atr * STOP_ATR * DEFAULT_RR;
-        const end = last.time + BOX_BARS * timeframeMs(timeframe);
-        const drawing = chart.drawings.add('position', {
-            anchors: [
-                { time: last.time, price: entry },
-                { time: end, price: sl },
-                { time: end, price: tp },
-            ],
-        });
-        if (!drawing) return;
-        // The replayed bars end at the plot's right edge: make room so every handle is in reach.
+        this.draftState = { symbol, side, type: this.type, entry, sl, tp, time: last.time };
+        // The replayed bars end at the plot's right edge: make room for the order's bands and tags.
         const view = chart.getVisibleRange();
-        const right = end + 3 * timeframeMs(timeframe);
+        const right = last.time + ROOM_BARS * timeframeMs(timeframe);
         if (view && view.to < right) chart.setVisibleRange({ from: view.from + (right - view.to), to: right });
-        this.draft = { drawingId: drawing.id, entryTime: last.time };
         this.problem = null;
         this.show('order');
         this.changed();
@@ -458,16 +560,37 @@ export class SimSession {
     setOrderType(type: 'market' | 'limit'): void {
         if (type === this.type) return;
         this.type = type;
-        // A market order enters at the close: bring the entry handle back to it.
-        if (type === 'market' && this.latest) this.moveEntry(this.latest.close);
         this.problem = null;
-        this.changed();
+        if (this.draftState) this.setDraft({ type });
+        else this.changed();
     }
 
     /** Set the limit price: the entry line on the chart moves to it. */
     setLimitPrice(price: number): void {
-        if (!Number.isFinite(price) || price <= 0) return;
-        this.moveEntry(price);
+        this.setDraft({ entry: price });
+    }
+
+    /**
+     * Change the draft: from the ticket, or by dragging its lines. A new side keeps the stop and target
+     * distances; a price that is not a positive number is ignored; a market entry stays at the close.
+     */
+    setDraft(patch: Partial<Pick<SimDraft, 'side' | 'type' | 'entry' | 'sl' | 'tp'>>): void {
+        const draft = this.draftState;
+        if (!draft) return;
+        const next = { ...draft };
+        if (patch.side && patch.side !== draft.side) {
+            next.side = patch.side;
+            next.sl = mirrored(draft.entry, draft.sl);
+            next.tp = mirrored(draft.entry, draft.tp);
+        }
+        for (const key of ['entry', 'sl', 'tp'] as const) {
+            const value = patch[key];
+            if (value !== undefined && Number.isFinite(value) && value > 0) next[key] = value;
+        }
+        if (patch.type) next.type = this.type = patch.type;
+        const close = this.lastBarOf(next.symbol)?.close;
+        if (next.type === 'market' && close !== undefined) next.entry = close;
+        this.draftState = next;
         this.problem = null;
         this.changed();
     }
@@ -479,72 +602,55 @@ export class SimSession {
         this.changed();
     }
 
-    private moveEntry(price: number): void {
-        const chart = this.current;
-        const draft = this.draft;
-        const d = chart && draft ? chart.drawings.all().find((x) => x.id === draft.drawingId) : null;
-        const [entry, ...rest] = d?.anchors ?? [];
-        if (!chart || !draft || !entry) return;
-        chart.drawings.update(draft.drawingId, { anchors: [{ ...entry, price }, ...rest] });
-    }
-
     /**
      * Place the draft: a market order fills at the replay's close; a limit order waits for its price.
      * True when an order was placed.
      */
     placeDraft(labels: { tags: string; note: string }): boolean {
         const chart = this.current;
-        const draft = this.draft;
-        const last = this.latest;
-        if (!chart || !draft || !last) return false;
-        const lv = levelsOf(chart, draft.drawingId);
-        if (!lv) return false;
-        const limit = this.type === 'limit';
+        const draft = this.draftState;
+        if (!chart || !draft) return false;
+        const { symbol = '', timeframe = '' } = chart.market;
+        const last = this.lastBarOf(draft.symbol);
+        if (!last || this.marketKey(symbol) !== this.marketKey(draft.symbol)) return false;
+        const limit = draft.type === 'limit';
         const pip = this.tick || 10 ** -this.places;
-        if (limit && Math.abs(lv.entry - last.close) < pip / 2) {
+        if (limit && Math.abs(draft.entry - last.close) < pip / 2) {
             this.problem = TEXT.limitAtPrice;
             this.changed();
             return false;
         }
-        // A market order fills at the current close, wherever the entry handle was dragged.
-        const order = { side: lv.side, entry: limit ? lv.entry : last.close, sl: lv.sl, tp: lv.tp };
-        if (!validLevels(order)) {
-            this.problem = TEXT.wrongSide;
+        const quote = this.quote()!;
+        if (!quote.canPlace) {
+            const kind = quote.warnings.find((w) => w.kind !== 'liquidation')!.kind as keyof typeof REFUSALS;
+            this.problem = REFUSALS[kind];
             this.changed();
             return false;
         }
-        const { symbol = '', timeframe = '' } = chart.market;
+        // A market order fills at the current close.
+        const order = { side: draft.side, entry: limit ? draft.entry : last.close, sl: draft.sl, tp: draft.tp };
         const tags = parseTags(labels.tags);
         const note = cleanNote(labels.note);
         const methodId = this.methods.activeId;
-        const full = { ...order, symbol, timeframe, openTime: last.time, pip, trailPct: this.trailing.on ? this.trailing.pct : undefined, ...(tags.length ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
+        const size = { notional: quote.notional, leverage: this.prefs.leverage, feeRate: this.account().feeRate };
+        const full = { ...order, ...size, symbol, timeframe, openTime: last.time, pip, trailPct: this.trailing.on ? this.trailing.pct : undefined, ...(tags.length ? { tags } : {}), ...(note ? { note } : {}), ...(methodId ? { methodId } : {}) };
         const placed = limit ? this.engine.placePending(full, last.close) : this.engine.place(full);
         if (!placed) return false;
         this.replayOwner = this.methods.activeId; // trading in this replay makes it this method's
         this.recordSession();
         const seen = this.seenBar;
         this.evidence.begin(placed.id, symbol, timeframe, last.time, barsUpTo(chart, symbol, timeframe, last.time, LOOKBACK_BARS).then((b) => contextWindow(this.withSeen(b, seen), last.time)));
-        void this.shoot(placed.id, 'open');
-        const d = chart.drawings.all().find((x) => x.id === draft.drawingId);
-        if (d && d.anchors[0] && Math.abs(d.anchors[0].price - order.entry) > 0) {
-            chart.drawings.update(draft.drawingId, { anchors: [{ ...d.anchors[0], price: order.entry }, ...d.anchors.slice(1)] });
-        }
-        // A pending order is final (cancel to change it); a running trade keeps its stop draggable.
-        chart.drawings.lock(draft.drawingId, limit);
-        const [entryAnchor, endAnchor] = chart.drawings.all().find((x) => x.id === draft.drawingId)?.anchors ?? [];
-        if (entryAnchor && endAnchor) this.drawingOf.set(placed.id, { chart, id: draft.drawingId, entryTime: entryAnchor.time, endTime: endAnchor.time });
-        this.draft = null;
+        this.draftState = null;
         this.problem = null;
         this.show('positions');
-        this.changed();
+        this.changed(); // the order's lines are set before it is photographed
+        void this.shoot(placed.id, 'open');
         return true;
     }
 
     cancelDraft(): void {
-        const id = this.draft?.drawingId;
-        this.draft = null;
+        this.draftState = null;
         this.problem = null;
-        if (id && this.current) this.current.drawings.remove(id);
         this.changed();
     }
 
@@ -573,58 +679,8 @@ export class SimSession {
         return ok;
     }
 
-    /** Draw each running trade's stop where the trade holds it (a trail, a typed value, or break-even moved it). */
-    private syncStopDrawings(): void {
-        for (const t of this.engine.openTrades) {
-            const ref = this.drawingOf.get(t.id);
-            const d = ref?.chart.drawings.all().find((x) => x.id === ref.id);
-            const [entry, stop, target] = d?.anchors ?? [];
-            if (!ref || !entry || !stop || !target || (stop.price === t.sl && stop.time === ref.endTime)) continue;
-            this.syncing = true;
-            try {
-                ref.chart.drawings.update(ref.id, { anchors: [entry, { time: ref.endTime, price: t.sl }, target] });
-            } finally {
-                this.syncing = false;
-            }
-        }
-    }
-
-    /**
-     * The user edited a running trade's drawing: only the stop is theirs to move, and only by the stop
-     * rule. Moving the entry or the target, or the whole box, is not a stop edit: every anchor goes
-     * back, times included, and the stop stays where the trade holds it.
-     */
-    private reconcileDrawing(chart: Vela, drawingId: string): void {
-        if (this.syncing) return;
-        const found = [...this.drawingOf].find(([, r]) => r.chart === chart && r.id === drawingId);
-        const trade = this.engine.openTrades.find((t) => t.id === found?.[0]);
-        const ref = found?.[1];
-        const d = chart.drawings.all().find((x) => x.id === drawingId);
-        const [entry, stop, target] = d?.anchors ?? [];
-        if (!trade || !ref || !entry || !stop || !target) return;
-        const boxMoved = entry.price !== trade.entry || entry.time !== ref.entryTime || target.price !== trade.tp || target.time !== ref.endTime;
-        this.syncing = true;
-        try {
-            if (!boxMoved && stop.price !== trade.sl) this.moveStop(trade.id, stop.price);
-            const sl = (this.engine.openTrades.find((t) => t.id === trade.id) ?? trade).sl;
-            if (boxMoved || stop.price !== sl || stop.time !== ref.endTime) {
-                chart.drawings.update(drawingId, {
-                    anchors: [
-                        { time: ref.entryTime, price: trade.entry },
-                        { time: ref.endTime, price: sl },
-                        { time: ref.endTime, price: trade.tp },
-                    ],
-                });
-            }
-        } finally {
-            this.syncing = false;
-        }
-    }
-
     cancelPendingOrder(id: string): void {
         if (!this.engine.cancelPending(id, this.latest?.time ?? 0)) return;
-        this.dropDrawing(this.drawingOf.get(id));
-        this.drawingOf.delete(id);
         this.noPlanShot.add(id);
         void this.evidence.removeShot(id, 'open');
         void this.evidence.finish(id);
@@ -635,11 +691,7 @@ export class SimSession {
         const last = open ? this.lastBarOf(open.symbol) : null;
         if (!last) return;
         const trade = this.engine.close(id, last.close, last.time);
-        if (trade) {
-            const ref = this.drawingOf.get(id);
-            this.drawingOf.delete(id);
-            void this.finishTrade(trade, ref);
-        }
+        if (trade) void this.finishTrade(trade);
     }
 
     /** Delete every closed trade and every order that never filled. */
@@ -791,6 +843,7 @@ export class SimSession {
     destroy(): void {
         this.continueSeq += 1; // a Continue still waiting for its market stops here
         this.cancelWait?.();
+        this.current?.orderLines.clear();
         for (const off of this.chartOffs.splice(0)) off();
         for (const off of this.offs.splice(0)) off();
         this.changeListeners.clear();

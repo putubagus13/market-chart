@@ -27,7 +27,7 @@ describe('the simulator panel', () => {
     });
 
     it('a limit buy waits as a pending order at the typed price', async () => {
-        const { view, engine, drawings } = setup();
+        const { view, engine, lineOf } = setup();
         await view.openDraft('long');
         view.setOrderType('limit');
         view.setLimitPrice(100.5);
@@ -35,22 +35,23 @@ describe('the simulator panel', () => {
         expect(engine.pendingOrders).toHaveLength(1);
         expect(engine.pendingOrders[0]).toEqual(expect.objectContaining({ side: 'long', entry: 100.5 }));
         expect(engine.openTrades).toHaveLength(0);
-        expect(drawings[0]!.anchors[0]!.price).toBe(100.5);
-        expect(drawings[0]!.locked).toBe(true);
+        const id = engine.pendingOrders[0]!.id;
+        expect(lineOf(`pending:${id}:entry`)).toMatchObject({ price: 100.5, label: 'Buy limit 10x' });
+        expect(lineOf(`pending:${id}:sl`)!.draggable).toBeUndefined();
     });
 
     it('a fresh draft in Limit mode starts on the favorable side of the price', async () => {
         const buy = setup();
         buy.view.setOrderType('limit');
         await buy.view.openDraft('long');
-        expect(buy.drawings[0]!.anchors[0]!.price).toBeLessThan(LAST_CLOSE);
+        expect(buy.lineOf('draft:entry')!.price).toBeLessThan(LAST_CLOSE);
         buy.view.placeDraft(); // no price typed: the starting price is already a valid limit
         expect(buy.engine.pendingOrders).toHaveLength(1);
         expect(buy.engine.pendingOrders[0]!.entry).toBeLessThan(LAST_CLOSE);
         const sell = setup();
         sell.view.setOrderType('limit');
         await sell.view.openDraft('short');
-        expect(sell.drawings[0]!.anchors[0]!.price).toBeGreaterThan(LAST_CLOSE);
+        expect(sell.lineOf('draft:entry')!.price).toBeGreaterThan(LAST_CLOSE);
         sell.view.placeDraft();
         expect(sell.engine.pendingOrders).toHaveLength(1);
     });
@@ -76,19 +77,19 @@ describe('the simulator panel', () => {
         expect(t.initialSl).toBe(t.sl);
     });
 
-    it('cancelling a pending order removes it and its drawing', async () => {
-        const { view, engine, removed } = setup();
+    it('cancelling a pending order removes it and its lines', async () => {
+        const { view, engine, lineIds } = setup();
         await view.openDraft('long');
         view.setOrderType('limit');
         view.setLimitPrice(100.5);
         view.placeDraft();
         view.cancelPendingOrder(engine.pendingOrders[0]!.id);
         expect(engine.pendingOrders).toHaveLength(0);
-        expect(removed).toEqual(['d0']);
+        expect(lineIds()).toEqual([]);
     });
 
     it('a replay that moves cancels pending orders and running trades', async () => {
-        const { view, engine, removed, emitReplay } = setup();
+        const { view, engine, lineIds, emitReplay } = setup();
         await view.openDraft('long');
         view.placeDraft();
         await view.openDraft('long');
@@ -100,7 +101,30 @@ describe('the simulator panel', () => {
         emitReplay('replay:start');
         expect(engine.openTrades).toHaveLength(0);
         expect(engine.pendingOrders).toHaveLength(0);
-        expect([...removed].sort()).toEqual(['d0', 'd1']);
+        expect(lineIds()).toEqual([]);
+    });
+
+    it('a used-up balance leads from the ticket to the account on the Methods tab', async () => {
+        const { view, host, engine, ctx } = setup();
+        // one old trade that risked more than the whole account and was stopped out
+        methodsOf(ctx).setAccount(null, { startBalance: 100, estimateRisk: 200 });
+        engine.importRecords({ trades: [{ id: 'old', symbol: 'BTCUSDT', timeframe: '60', side: 'long', entry: 100, sl: 98, tp: 104, openTime: 1, closeTime: 2, exit: 98, outcome: 'sl', pip: 0.01, mfe: 0, mae: 2 }], orders: [] });
+        await view.openDraft('long');
+        // A browser gives no focus to a field on a page that is still hidden.
+        const hiddenAtFocus: boolean[] = [];
+        const focus = HTMLElement.prototype.focus;
+        const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.account) hiddenAtFocus.push(this.closest('[hidden]') !== null);
+            focus.call(this);
+        });
+        host.querySelector<HTMLButtonElement>('[data-warning="no-balance"] [data-fix]')!.click();
+        await flush(); // the tabs repaint a moment later
+        expect(host.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('Methods');
+        const account = host.querySelector('.vela-sim-method-card[data-method="none"]')!;
+        expect(account.querySelector('details')!.open).toBe(true);
+        expect(document.activeElement).toBe(account.querySelector('[data-account="startBalance"]'));
+        expect(hiddenAtFocus).toEqual([false]);
+        spy.mockRestore();
     });
 
     it('a pending order that fills notifies once', async () => {
@@ -120,46 +144,49 @@ describe('the simulator panel', () => {
 async function running(opts: { tp?: number } = {}) {
     const ctx = setup();
     await ctx.view.openDraft('long');
-    if (opts.tp !== undefined) ctx.drawings[0]!.anchors[2]!.price = opts.tp;
+    if (opts.tp !== undefined) ctx.emitChart('orderLine:drag', { id: 'draft:tp', price: opts.tp });
     ctx.view.placeDraft();
     const trade = ctx.engine.openTrades[0]!;
     // one bar inside the stop and the target moves the last close to 103
     ctx.emitChart('bar', nextBar(1, 101, 104, 103));
-    return { ...ctx, id: trade.id, trade: () => ctx.engine.openTrades[0]! };
+    /** The price of one of the trade's lines. */
+    const price = (part: 'entry' | 'tp' | 'sl'): number => ctx.lineOf(`open:${trade.id}:${part}`)!.price;
+    return { ...ctx, id: trade.id, price, trade: () => ctx.engine.openTrades[0]! };
 }
 
 describe('a running trade', () => {
     afterEach(() => document.body.replaceChildren());
 
-    it('keeps its drawing unlocked, and a pending order locked until it fills', async () => {
-        const { drawings, view, engine, emitChart } = await running();
-        expect(drawings[0]!.locked).toBe(false);
+    it('lets only the stop move, and fixes a pending order until it fills', async () => {
+        const { lineOf, view, engine, emitChart, id } = await running();
+        expect(lineOf(`open:${id}:sl`)!.draggable).toBe(true);
         await view.openDraft('long');
         view.setOrderType('limit');
         view.setLimitPrice(100.5);
         view.placeDraft();
-        expect(drawings[1]!.locked).toBe(true);
+        const waiting = engine.pendingOrders[0]!.id;
+        expect(lineOf(`pending:${waiting}:sl`)!.draggable).toBeUndefined();
         emitChart('bar', nextBar(2, 100, 102, 101));
         expect(engine.openTrades).toHaveLength(2);
-        expect(drawings[1]!.locked).toBe(false);
+        expect(lineOf(`open:${waiting}:sl`)!.draggable).toBe(true);
     });
 
-    it('typing a tighter stop moves the trade and its drawing', async () => {
-        const { view, id, trade, drawings } = await running();
+    it('typing a tighter stop moves the trade and its line', async () => {
+        const { view, id, trade, price } = await running();
         expect(view.moveStop(id, 100.5)).toBe('moved');
         expect(trade().sl).toBe(100.5);
-        expect(drawings[0]!.anchors[1]!.price).toBe(100.5);
+        expect(price('sl')).toBe(100.5);
     });
 
     it('a looser stop or one at the price is refused with a message', async () => {
-        const { view, id, trade, drawings, toasts } = await running();
+        const { view, id, trade, price, toasts } = await running();
         const sl0 = trade().sl;
         const before = toasts.length;
         expect(view.moveStop(id, 99)).toBe('loosens');
         expect(view.moveStop(id, 103)).toBe('past-price');
         expect(trade().sl).toBe(sl0);
         expect(toasts.slice(before).map(([, kind]) => kind)).toEqual(['error', 'error']);
-        expect(drawings[0]!.anchors[1]!.price).toBe(sl0);
+        expect(price('sl')).toBe(sl0);
     });
 
     it('break-even moves the stop to the entry', async () => {
@@ -168,52 +195,51 @@ describe('a running trade', () => {
         expect(trade().sl).toBeCloseTo(trade().entry);
     });
 
-    it('dragging the stop on the chart goes through the same rule', async () => {
-        const { trade, drawings, toasts, emitChart } = await running();
-        drawings[0]!.anchors[1]!.price = 100.5;
-        emitChart('drawing:edited', { id: 'd0' });
+    it('dragging the stop on the chart goes through the same rule, when it is let go', async () => {
+        const { id, trade, price, toasts, emitChart } = await running();
+        const sl0 = trade().sl;
+        emitChart('orderLine:drag', { id: `open:${id}:sl`, price: 100.5 });
+        expect(trade().sl).toBe(sl0);
+        emitChart('orderLine:drop', { id: `open:${id}:sl`, price: 100.5 });
         expect(trade().sl).toBe(100.5);
         const before = toasts.length;
-        drawings[0]!.anchors[1]!.price = 99.5;
-        emitChart('drawing:edited', { id: 'd0' });
+        emitChart('orderLine:drop', { id: `open:${id}:sl`, price: 99.5 });
         expect(trade().sl).toBe(100.5);
-        expect(drawings[0]!.anchors[1]!.price).toBe(100.5);
+        expect(price('sl')).toBe(100.5);
         expect(toasts.slice(before).some(([, kind]) => kind === 'error')).toBe(true);
     });
 
-    it('dragging the entry or the target snaps back', async () => {
-        const { trade, drawings, emitChart } = await running();
-        const entry = trade().entry;
-        const tp = trade().tp;
-        drawings[0]!.anchors[0]!.price = 102.4;
-        drawings[0]!.anchors[2]!.price = 120;
-        emitChart('drawing:edited', { id: 'd0' });
-        expect(drawings[0]!.anchors[0]!.price).toBe(entry);
-        expect(drawings[0]!.anchors[2]!.price).toBe(tp);
-        expect(trade().entry).toBe(entry);
-        expect(trade().tp).toBe(tp);
+    it('the entry and the target cannot be moved', async () => {
+        const { id, trade, price, lineOf, emitChart } = await running();
+        const { entry, tp } = trade();
+        expect([lineOf(`open:${id}:entry`)!.draggable, lineOf(`open:${id}:tp`)!.draggable]).toEqual([undefined, undefined]);
+        emitChart('orderLine:drop', { id: `open:${id}:entry`, price: 102.4 });
+        emitChart('orderLine:drop', { id: `open:${id}:tp`, price: 120 });
+        expect([price('entry'), price('tp')]).toEqual([entry, tp]);
+        expect([trade().entry, trade().tp]).toEqual([entry, tp]);
     });
 
-    it('a trailing stop keeps the drawing in step', async () => {
-        const { view, id, trade, drawings, emitChart } = await running({ tp: 150 });
+    it('a trailing stop keeps its line in step', async () => {
+        const { view, id, trade, price, emitChart } = await running({ tp: 150 });
         const sl0 = trade().sl;
         expect(view.setTradeTrail(id, 1)).toBe(true);
         emitChart('bar', nextBar(2, 104, 120, 118)); // candidate 118.8 is not below the close 118
         expect(trade().sl).toBe(sl0);
         emitChart('bar', nextBar(3, 119, 121, 120)); // peak 121 less 1%
         expect(trade().sl).toBeCloseTo(119.79);
-        expect(drawings[0]!.anchors[1]!.price).toBeCloseTo(119.79);
+        expect(price('sl')).toBeCloseTo(119.79);
     });
 
-    it('a stop hit closes the trade and removes the drawing, with the positive R in the message', async () => {
-        const { view, id, engine, removed, toasts, emitChart, trade } = await running();
+    it('a stop hit closes the trade and takes its lines away, with the positive R in the message', async () => {
+        const { view, id, engine, lineIds, toasts, emitChart, trade } = await running();
         const r = ((102.4 - 101.9) / (101.9 - trade().sl)).toFixed(2); // measured on the original risk
         expect(view.moveStop(id, 102.4)).toBe('moved');
         emitChart('bar', nextBar(2, 102, 104, 103));
         expect(engine.openTrades).toHaveLength(0);
         expect(engine.history[0]).toEqual(expect.objectContaining({ exit: 102.4, outcome: 'sl' }));
-        await flush(); // the drawing stays until the closing screenshot has been taken
-        expect(removed).toContain('d0');
+        await flush(); // the lines stay until the closing screenshot has been taken
+        await flush();
+        expect(lineIds()).toEqual([]);
         expect(toasts.some(([m]) => m.includes(`${r}R`))).toBe(true);
     });
 
@@ -226,18 +252,8 @@ describe('a running trade', () => {
     });
 });
 
-describe('after review: the drawing of a running trade', () => {
+describe('after review: the lines of a running trade', () => {
     afterEach(() => document.body.replaceChildren());
-
-    it('moving the whole position does not move the stop, and puts every anchor back', async () => {
-        const { trade, drawings, emitChart } = await running();
-        const canonical = drawings[0]!.anchors.map((a) => ({ ...a }));
-        const sl = trade().sl;
-        drawings[0]!.anchors = drawings[0]!.anchors.map((a) => ({ time: a.time + HOUR, price: a.price + 0.5 }));
-        emitChart('drawing:edited', { id: 'd0' });
-        expect(trade().sl).toBe(sl);
-        expect(drawings[0]!.anchors).toEqual(canonical.map((a, i) => (i === 1 ? { ...a, price: sl } : a)));
-    });
 
     it('clicking the trailing switch updates the card at once, even though the switch has focus', async () => {
         const { view, id, host } = await running();
@@ -255,19 +271,17 @@ describe('after review: the drawing of a running trade', () => {
         expect(host.querySelectorAll('.vela-sim-controls')).toHaveLength(0);
     });
 
-    it('a drawing on another chart is never written to or read as the trade stop', async () => {
+    it("a chart showing another market gets none of the trade's lines, and the old chart is left clear", async () => {
         const a = await running();
         const b = makeFakeChart();
-        b.drawings.push({ id: 'd0', anchors: [{ time: 1, price: 1 }, { time: 2, price: 2 }, { time: 3, price: 3 }], locked: false });
+        (b.chart.market as { symbol: string }).symbol = 'ETHUSDT';
         a.view.bindChart(b.chart);
+        expect([a.lineIds(), b.lineIds()]).toEqual([[], []]);
         const sl = a.trade().sl;
-        a.view.stopToBreakeven(a.id);
-        expect(a.drawings[0]!.anchors[1]!.price).toBeCloseTo(a.trade().entry);
-        expect(b.drawings[0]!.anchors[1]!.price).toBe(2);
-        b.drawings[0]!.anchors[1]!.price = 2.5;
-        b.emit('drawing:edited', { id: 'd0' });
-        expect(a.trade().sl).toBeCloseTo(a.trade().entry);
-        expect(sl).not.toBe(a.trade().sl);
+        a.emitChart('orderLine:drop', { id: `open:${a.id}:sl`, price: 100.5 }); // the old chart is no longer listened to
+        expect(a.trade().sl).toBe(sl);
+        a.view.bindChart(a.chart);
+        expect(a.lineIds()).toContain(`open:${a.id}:sl`);
     });
 });
 
@@ -308,19 +322,21 @@ describe('the trade journal in the panel', () => {
         expect(w[w.length - 1]![0]).toBe(nextBar(2, 0, 0, 0).time);
     });
 
-    it('takes an open shot and a close shot, and the position is still on the chart for the close one', async () => {
-        const seen: number[] = [];
-        let live: unknown[] = [];
-        const t = setup({ capture: () => (seen.push(live.length), SHOT) });
-        live = t.drawings;
+    it("takes an open shot and a close shot, and the trade's lines are on the chart for both", async () => {
+        const seen: string[][] = [];
+        let read = (): string[] => [];
+        const t = setup({ capture: () => (seen.push(read()), SHOT) });
+        read = t.lineIds;
         const id = await placeMarket(t);
         await flush();
         t.emitChart('bar', hitTarget());
         await flush();
         expect(await t.store.getShot(id, 'open')).toBe(SHOT);
         expect(await t.store.getShot(id, 'close')).toBe(SHOT);
-        expect(seen).toEqual([1, 1]);
-        expect(t.drawings).toHaveLength(0);
+        expect(seen).toHaveLength(2);
+        expect(seen[0]).toContain(`open:${id}:entry`);
+        expect(seen[1]).toContain(`closing:${id}:entry`);
+        expect(t.lineIds()).toEqual([]);
     });
 
     it('a manual close takes the close shot too', async () => {
@@ -871,11 +887,111 @@ describe('the Methods tab', () => {
         expect(button(none, 'Delete method')).toBeUndefined();
     });
 
-    it('shows no No method card when every trade has a method', () => {
+    it('always shows the No method card, so that its account can be set', () => {
         const t = setup();
         addMethod(t.host, 'S&R');
         closeOne(t.engine, 'tp', methodsOf(t.ctx).methods[0]!.id);
-        expect(card(t.host, 'none')).toBeNull();
+        expect(card(t.host, 'none')!.textContent).toContain('0 trades');
+    });
+
+    const newBalance = (host: HTMLElement): HTMLInputElement => host.querySelector<HTMLInputElement>('.vela-sim-methods [data-add="startBalance"]')!;
+    const field = (host: HTMLElement, id: string, name: string): HTMLInputElement => card(host, id)!.querySelector<HTMLInputElement>(`[data-account="${name}"]`)!;
+    const setField = (host: HTMLElement, id: string, name: string, text: string): void => {
+        const input = field(host, id, name);
+        input.value = text;
+        input.dispatchEvent(new Event('change'));
+    };
+    const balanceOf = (host: HTMLElement, id: string): string => card(host, id)!.querySelector('[data-balance]')!.textContent!;
+    const section = (host: HTMLElement, id: string): HTMLDetailsElement => card(host, id)!.querySelector('details')!;
+
+    it('creates a method with its start balance, prefilled with 10000', () => {
+        const t = setup();
+        expect(newBalance(t.host).value).toBe('10000');
+        newBalance(t.host).value = '5000';
+        addMethod(t.host, 'Breakout');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        expect(methodsOf(t.ctx).accountOf(id)).toEqual({ startBalance: 5000 });
+        expect(balanceOf(t.host, id)).toBe('Balance $5,000.00');
+        expect(newBalance(t.host).value).toBe('10000');
+    });
+
+    it('adds no method with a start balance that cannot be used, and says why', () => {
+        const t = setup();
+        for (const text of ['0', 'abc', '', '2000000000']) {
+            newBalance(t.host).value = text;
+            addMethod(t.host, 'S&R');
+            expect(methodsOf(t.ctx).methods).toHaveLength(0);
+            expect(t.host.querySelector('.vela-sim-method-error')!.textContent).toBe('A start balance must be a positive number');
+        }
+    });
+
+    it('saves the start balance of "No method" with no trades', () => {
+        const t = setup();
+        setField(t.host, 'none', 'startBalance', '2500');
+        expect(serializeSim(t.engine, t.pips, t.evidence, methodsOf(t.ctx))!.settings).toMatchObject({ account: { startBalance: 2500 } });
+        expect(balanceOf(t.host, 'none')).toBe('Balance $2,500.00');
+    });
+
+    it('refuses 0 or text and keeps the old balance', () => {
+        const t = setup();
+        for (const text of ['2500', '0', 'abc', '']) setField(t.host, 'none', 'startBalance', text);
+        expect(methodsOf(t.ctx).accountOf(null).startBalance).toBe(2500);
+        expect(field(t.host, 'none', 'startBalance').value).toBe('2500');
+        expect(t.toasts[t.toasts.length - 1]![1]).toBe('error');
+    });
+
+    it('sets the fee and the risk assumed for older trades, and an empty field goes back to the default', () => {
+        const t = setup();
+        const book = methodsOf(t.ctx);
+        expect(field(t.host, 'none', 'feeRate').value).toBe('0.05');
+        expect(field(t.host, 'none', 'estimateRisk').value).toBe('');
+        expect(field(t.host, 'none', 'estimateRisk').placeholder).toBe('100');
+        setField(t.host, 'none', 'feeRate', '0');
+        setField(t.host, 'none', 'estimateRisk', '250');
+        expect(book.accountOf(null)).toEqual({ feeRate: 0, estimateRisk: 250 });
+        setField(t.host, 'none', 'feeRate', '2'); // above 1 percent
+        setField(t.host, 'none', 'estimateRisk', '-5');
+        expect(book.accountOf(null)).toEqual({ feeRate: 0, estimateRisk: 250 });
+        setField(t.host, 'none', 'feeRate', '');
+        setField(t.host, 'none', 'estimateRisk', '');
+        expect(book.accountOf(null)).toEqual({});
+        expect(field(t.host, 'none', 'feeRate').value).toBe('0.05');
+    });
+
+    it('moves a result to the other account when a trade changes method, and marks an estimate', () => {
+        const t = setup();
+        addMethod(t.host, 'S&R');
+        const id = methodsOf(t.ctx).methods[0]!.id;
+        closeOne(t.engine, 'tp'); // +2R with no size: 200 at 1% of 10,000
+        expect(balanceOf(t.host, 'none')).toBe('Balance \u2248 $10,200.00');
+        expect(card(t.host, 'none')!.textContent).toContain('includes estimates');
+        t.view.moveToMethod(t.engine.history[0]!.id, id);
+        expect(balanceOf(t.host, id)).toBe('Balance \u2248 $10,200.00');
+        expect(balanceOf(t.host, 'none')).toBe('Balance $10,000.00');
+        expect(card(t.host, 'none')!.querySelector<HTMLElement>('.vela-sim-method-footnote')!.hidden).toBe(true);
+    });
+
+    it('keeps the account section open when the cards are redrawn', () => {
+        const t = setup();
+        expect(section(t.host, 'none').open).toBe(false);
+        section(t.host, 'none').open = true;
+        section(t.host, 'none').dispatchEvent(new Event('toggle'));
+        closeOne(t.engine, 'tp');
+        expect(section(t.host, 'none').open).toBe(true);
+    });
+
+    it('keeps an account field being typed in while the cards update, and the balance follows once committed', () => {
+        const t = setup();
+        const input = field(t.host, 'none', 'startBalance');
+        input.focus();
+        input.value = '500';
+        closeOne(t.engine, 'tp');
+        expect(field(t.host, 'none', 'startBalance')).toBe(input);
+        expect(input.value).toBe('500');
+        expect(balanceOf(t.host, 'none')).toBe('Balance \u2248 $10,200.00');
+        input.dispatchEvent(new Event('change'));
+        expect(balanceOf(t.host, 'none')).toBe('Balance \u2248 $510.00');
+        expect(field(t.host, 'none', 'estimateRisk').placeholder).toBe('5');
     });
 
     it('adding rejects a duplicate name with a message and keeps the list', () => {
@@ -1339,6 +1455,8 @@ describe('a position after the chart moves to another market', () => {
         await flush();
         expect(await t.store.getShot(t.id, 'close')).toBeFalsy();
         expect(await t.store.getShot(t.id, 'open')).toBe(SHOT);
-        expect(t.removed).toContain('d0'); // its drawing still goes
+        (t.chart.market as { symbol: string }).symbol = 'BTCUSDT';
+        t.emitChart('market:changed');
+        expect(t.lineIds()).toEqual([]); // its lines still go
     });
 });

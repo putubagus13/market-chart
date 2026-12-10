@@ -1,4 +1,4 @@
-// Shared fakes for the trade simulator's tests: a chart that keeps its drawings in an array, a
+// Shared fakes for the trade simulator's tests: a chart that keeps its drawings and order lines, a
 // replay standing on the last of twenty hourly bars, and the panel (or the bare session) on top.
 import { TradingSimView, evidenceOf, methodsOf } from '../../src/widget/trading-sim/sim-panel';
 import { SimSession, type SessionOptions } from '../../src/widget/trading-sim/sim-session';
@@ -8,6 +8,10 @@ import { PipSizes } from '../../src/widget/trading-sim/pip-sizes';
 import type { WidgetContext } from '../../src/widget/contributions';
 import type { Vela } from '../../src/Vela';
 import { createTranslator } from '../../src/plugin';
+import { OrderLinesController } from '../../src/core/orderLines/OrderLinesController';
+import { TypedEventBus } from '../../src/core/events/EventBus';
+import type { IChartRenderer } from '../../src/core/ports/IChartRenderer';
+import type { OrderLine, OrderLines, OrderZone } from '../../src/core/orderLines/types';
 
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
     observe() {}
@@ -22,13 +26,21 @@ export type Anchors = Array<{ time: number; price: number }>;
 
 export function makeFakeChart(providerBars: typeof bars = bars) {
     const drawings: Array<{ id: string; anchors: Anchors; locked: boolean }> = [];
-    const removed: string[] = [];
     const chartHandlers = new Map<string, Set<(payload: never) => void>>();
+    // The order lines the chart shows, validated by the real controller: a set it would refuse throws.
+    let shown: OrderLines = { lines: [], zones: [] };
+    const renderer = { capabilities: { orderLines: true }, setOrderLines: (next: OrderLines) => (shown = next) } as unknown as IChartRenderer;
+    const control = new OrderLinesController(renderer, new TypedEventBus());
     const chart = {
         market: { symbol: 'BTCUSDT', timeframe: '60' },
         on: onFor(chartHandlers),
         getVisibleRange: () => null,
         setVisibleRange: () => {},
+        orderLines: {
+            supported: true,
+            set: (next: { lines: readonly OrderLine[]; zones?: readonly OrderZone[] }) => control.set(next),
+            clear: () => control.clear(),
+        },
         data: {
             resolve: () => ({ provider: 'p', ticker: 'BTCUSDT' }),
             providerInstance: () => ({ getBars: async () => providerBars }),
@@ -50,13 +62,15 @@ export function makeFakeChart(providerBars: typeof bars = bars) {
                 if (d) d.locked = v;
             },
             remove: (id: string) => {
-                removed.push(id);
                 const i = drawings.findIndex((x) => x.id === id);
                 if (i >= 0) drawings.splice(i, 1);
             },
         },
     } as unknown as Vela;
-    return { chart, drawings, removed, emit: emitFor(chartHandlers) };
+    const lineSet = (): OrderLines => shown;
+    const lineIds = (): string[] => shown.lines.map((l) => l.id);
+    const lineOf = (id: string): OrderLine | undefined => shown.lines.find((l) => l.id === id);
+    return { chart, drawings, emit: emitFor(chartHandlers), lineSet, lineIds, lineOf };
 }
 
 export type Handlers = Map<string, Set<(payload: never) => void>>;
@@ -93,7 +107,7 @@ function fakes(opts: SetupOptions) {
     const store = opts.store ?? new MemoryEvidenceStore();
     const evidence = evidenceOf(ctx, store);
     const options: SessionOptions = { capture: opts.capture ?? (() => SHOT), paint: async () => {}, download: (filename, text, mime) => void opts.downloads?.push({ filename, text, mime }) };
-    const rest = { engine, pips, evidence, store, ctx, drawings: fake.drawings, removed: fake.removed, toasts, host, chart: fake.chart, emitChart: fake.emit, emitReplay: emitFor(replayHandlers) };
+    const rest = { engine, pips, evidence, store, ctx, drawings: fake.drawings, toasts, host, chart: fake.chart, emitChart: fake.emit, emitReplay: emitFor(replayHandlers), lineSet: fake.lineSet, lineIds: fake.lineIds, lineOf: fake.lineOf };
     return { rest, options };
 }
 

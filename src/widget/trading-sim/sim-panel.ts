@@ -111,7 +111,12 @@ export class TradingSimView {
                 this.methods.remove(id);
             },
         });
-        this.orderView = new OrderView(ctx, this.session);
+        this.orderView = new OrderView(ctx, this.session, {
+            onAccount: () => {
+                this.tabs.setValue('methods');
+                this.methodCards.openAccount(this.methods.activeId);
+            },
+        });
         this.pendingView = new PositionsView(ctx, this.session, 'pending');
         this.openView = new PositionsView(ctx, this.session, 'open');
         this.historyView = new HistoryView(ctx, this.session, () => this.tabs.value === 'history');
@@ -273,7 +278,7 @@ export function installTradingSimulator(): void {
     registerStatePersistence({
         key: SIM_KEY,
         scope: 'global',
-        serialize: (ctx) => serializeSim(simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx)),
+        serialize: (ctx) => serializeSim(simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx), extrasOf(ctx)),
         restore: (payload, ctx) => restoreSim(payload, simulatorOf(ctx), pipSizesOf(ctx), evidenceOf(ctx), methodsOf(ctx), extrasOf(ctx)),
     });
     // Registered after the records, so a saved copy lands after theirs and replaces a newer one.
