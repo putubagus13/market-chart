@@ -78,6 +78,23 @@ ema.on('ready', () => console.log('computed'));
 `addIndicator` returns its handle at once; values arrive later (`ready`). Use
 `runScript(source)` when you need the computed values and a clean failure instead.
 
+## Order lines
+
+For price levels that belong to your app (an entry, a stop, an alert), use order lines rather
+than drawings:
+
+```ts
+let lines = [{ id: 'stop', price: 63600, tone: 'negative' as const, label: 'Stop', draggable: true }];
+chart.orderLines.set({ lines });
+chart.on('orderLine:drop', ({ id, price }) => {
+    lines = lines.map((line) => (line.id === id ? { ...line, price } : line));
+    chart.orderLines.set({ lines }); // without this, the line returns to its old price
+});
+```
+
+`set` replaces every line, nothing is saved, and you set them again on `market:changed`.
+`closable: true` adds a × that fires `orderLine:close`.
+
 ## Rules that prevent the common bugs
 
 1. **An empty chart** usually means no provider serves the symbol (the load waits, the
@@ -111,7 +128,7 @@ The docs ship with the package, matching the installed version:
   composing the topbar and the sidebar.
 - `node_modules/@luxalgo/vela/docs/user/options.md`: every option.
 - `node_modules/@luxalgo/vela/docs/user/api-reference.md`: the chart's methods, events and
-  control surfaces (`renderer`, `panes`, `data`, `drawings`, `marks`, `replay`).
+  control surfaces (`renderer`, `panes`, `data`, `drawings`, `orderLines`, `marks`, `replay`).
 - Related skills: `using-vela-data-providers` (venues, symbols, writing a provider),
   `adding-vela-indicators` (built-in studies, Pine Script®, custom indicators and engines),
   `using-vela-drawing-tools` (the toolbar, drawings from code, saving them),

@@ -104,6 +104,7 @@ The descriptor covers these fields. Some are tri-state (for example `native` / `
 | User-drawing depth (a drawing can paint anywhere in the series stack) | `drawingDepth` flag | optional — inside the **User-drawings** tier |
 | Tables | no | optional — **Tables** tier |
 | Trade markers (`trades` flag) | no | optional — inside the **Drawings** tier family: paints `IndicatorModel.trades` (order-fill arrows + labels + fill-price ticks on the price pane) and honors the `tradeMarkers` feature; absent/false ⇒ the channel is carried but never painted |
+| Order lines (`orderLines` flag, `setOrderLines?`, `onOrderLine?`) | no | optional — **Order lines** tier: price levels with tags that the user can drag or close |
 | Inputs UI (you provide the in-chart settings dialog) | no | optional — **Inputs UI** tier |
 | Contributed legend actions (`setLegendActions?`) | no | optional — inside the **Inputs UI** tier: the shells wire `registerLegendAction` through it; without it those buttons simply never show |
 | Contributed drawing actions (`setDrawingActions?`) | no | optional — inside the **Drawings** tier family: the shells wire `registerDrawingAction` through it, and the renderer shows the actions on its selected-drawing toolbar and settings dialog; without it those buttons simply never show |
@@ -229,6 +230,7 @@ That alone gives you candles, panes, and basic indicator plots — a usable char
 
 - **Drawings** — engine-emitted line/box/label/polyline/linefill via your drawing layer (reuse the geometry helpers). Flips the `Drawings` flag.
 - **Tables** — engine-emitted table dashboards via the table overlay. Flips the `Tables` flag.
+- **Order lines** — `setOrderLines(next)` paints the host's price levels and shaded zones, replacing the previous set; `onOrderLine(cb)` reports `drag`, `drop`, and `close`. Dragging is controlled: show the dragged price while the user holds a line, and take its place from the next `setOrderLines` call. Flips the `orderLines` flag; without it `chart.orderLines.supported` is `false`.
 - **Inputs UI** — the in-chart settings dialog, the input-change events it raises, and the programmatic-input-sync path from group 4 (reuse the shared inputs UI). Flips the `Inputs UI` flag.
 - **External crosshair** — the optional `setExternalCrosshair(time, price?)` method: draw a dimmed **ghost crosshair** at a data-space position pushed from outside (multi-chart sync). Detected by presence (no capability flag); the one contract rule: a ghost must **never** re-emit `onCrosshairMove` — that one-way flow is what keeps the sync loop-free.
 - **Data-window readout** — the optional `getDataWindowReadout()` method: hand back the bar under the crosshair (the latest bar when the cursor is off the plot) with its values already formatted on the scale of the pane each one belongs to, grouped per indicator. Detected by presence (no capability flag); host panels such as the widget's data window read it through `chart.renderer.dataWindowReadout()` and simply show nothing without it.

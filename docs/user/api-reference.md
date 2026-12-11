@@ -274,6 +274,9 @@ Subscribe with `chart.on(event, handler)`; every subscription returns an unsubsc
 | `replay:play` · `replay:pause` | `{ intervalMs }` · — | Timed reveal started (or changed pace) · paused (`pause()`, or a seek while playing). |
 | `replay:end` | `{ reason }` | Replay ended and the full history is back: `'stopped'` (`stop()`), `'finished'` (the last bar was revealed), or `'market'` (a symbol switch replaced the history — a timeframe or session switch keeps the replay). |
 | `replay:unreachable` | `{ timeframe, session? }` | A timeframe or session switch during a replay was undone: the new bars start after the replay point. The chart is back on the previous view and the replay kept its place. The payload names the refused view. |
+| `orderLine:drag` | `{ id, price }` | The user is dragging an [order line](#chartorderlines--the-order-lines-control-surface): the price under the pointer, on the symbol's tick grid. |
+| `orderLine:drop` | `{ id, price }` | The user released a dragged order line at `price`. |
+| `orderLine:close` | `{ id }` | The user clicked the × of an order line. |
 | `viewport:changed` | `{ from, to }` (epoch-ms) | The visible time range moved (pan/zoom/fit) — fires per applied change, not debounced. The seam viewport-sync links between charts build on. |
 | `theme:changed` | the resolved theme object | The app theme changed — `setTheme(...)` or the in-chart settings dialog (Canvas → Theme). Host chrome around the chart (toolbars, panels, page shells) re-skins from the payload. Plot-only cosmetic edits (a `layout.background` set through the config) do **not** fire it. |
 | `locale:changed` | `{ locale, direction }` | The chart's localization changed through `setLocale(...)`, after the chart re-rendered. `direction` is resolved (`'ltr'` or `'rtl'`), so host chrome around the chart can follow. Fires on every `setLocale` call. A workspace emits its own after every cell has switched. |
@@ -333,8 +336,8 @@ that was clicked, and three runtime features shape the chart while the user pick
 
 - **`crosshairOverride`** restyles the crosshair for the pick — for example only the vertical
   line, with `shadeRight` dimming every bar after the one under the cursor.
-- **`drawingsInteractive: false`** keeps the pointer away from user drawings, so a click on a
-  trend line still reaches `onClick` instead of selecting the line.
+- **`drawingsInteractive: false`** keeps the pointer away from user drawings and order lines, so
+  a click on a trend line still reaches `onClick` instead of selecting the line.
 - **`highlights`** shades the result — a single bar, or the span between two picks — and stays
   on screen as the crosshair moves.
 
@@ -499,6 +502,58 @@ that type, or a restore or reset replaced them), and `drawing:templates` when it
 A drawing's `showOn` (a list of timeframe bands, unset for every timeframe) limits the charts it
 shows on; set it with `update(id, { showOn })`. See
 [Drawing tools](./drawing-tools.md) for the tool catalogue, toolbar UX, and keyboard shortcuts.
+
+---
+
+## `chart.orderLines` — the order-lines control surface
+
+Horizontal price levels with a label, the way an order ticket shows an entry, a stop, and a
+target, plus shaded zones between two prices. Lines are **data, not drawings**: they are not
+listed, saved, or undone, and the chart never changes them. Set them again on `market:changed`.
+
+| Member | Description |
+|---|---|
+| `supported` | Whether the active renderer paints order lines. |
+| `set({ lines, zones? })` | Replace every line and zone. Chainable. A malformed set (a missing or repeated id, an unknown tone, a price that is not a finite number) throws, and the lines shown stay. |
+| `clear()` | Remove them all. |
+
+A line is `{ id, price, tone, label, value?, draggable?, closable? }`; `value` is a second text in
+its tag. A zone is `{ id, from, to, startTime, tone }`, painted between two prices from
+`startTime` (epoch-ms) to the right edge. `tone` is `'neutral'`, `'positive'`, `'negative'`, or
+`'danger'`, and the theme decides the color.
+
+```js
+let lines = [
+    { id: 'entry', price: 64500, tone: 'neutral', label: 'Buy', closable: true },
+    { id: 'stop', price: 63600, tone: 'negative', label: 'Stop', value: '-$100', draggable: true },
+];
+chart.orderLines.set({ lines });
+
+chart.on('orderLine:drop', ({ id, price }) => {
+    lines = lines.map((line) => (line.id === id ? { ...line, price } : line));
+    chart.orderLines.set({ lines }); // without this, the line returns to its old price
+});
+chart.on('orderLine:close', ({ id }) => {
+    lines = lines.filter((line) => line.id !== id);
+    chart.orderLines.set({ lines });
+});
+chart.on('market:changed', () => chart.orderLines.clear());
+```
+
+- **Dragging is controlled.** A `draggable` line shows a grip on its tag. While the user drags
+  it, the line follows the pointer and `orderLine:drag` reports each price. A release reports
+  `orderLine:drop`, and the line returns to its own price unless you set the lines again. Escape
+  abandons the drag: nothing is dropped, and a last `orderLine:drag` carries the starting price.
+- **Closing.** A `closable` line has a ×. It reports `orderLine:close`; the line stays until you
+  remove it.
+- A line whose price is out of view pins its tag to the top or bottom edge of the price pane. It
+  cannot be dragged there, and its × still works. Lines never change the autoscale.
+- A press on a line wins over a drawing, except while a drawing tool is armed. While
+  `drawingsInteractive` is `false`, lines take no input.
+- Screenshots include order lines.
+- **One owner per chart.** `set` replaces everything. In a `VelaWorkspace` or `VelaWidget`, the
+  built-in [trade simulator](./trading-tools.md#trade-simulator) draws on the active chart while
+  it has an order there, which replaces your lines on that chart.
 
 ---
 

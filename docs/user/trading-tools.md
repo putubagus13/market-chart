@@ -42,48 +42,95 @@ when you use `persist`.
 
 ## Trade simulator
 
-Open **Trading simulator** from the panel buttons. Trades run on a bar replay, so start one
-first (the panel offers a **Start bar replay** button).
+Open **Trading simulator** from the panel buttons. The order ticket opens as a full-height panel
+on the right, and the [account dock](#the-account-dock) opens under the chart. Trades run on a
+bar replay, so start one first (the panel offers a **Start bar replay** button). The money is a
+demo balance in USD: nothing goes to an exchange.
 
-1. Click **Buy** or **Sell**. The replay pauses and a long or short position appears on the
-   chart at the current bar's close. Its stop loss sits one average true range (14 bars) away,
-   and its take profit twice as far, for a 1:2 risk:reward.
-2. Drag the stop and target levels on the chart. The **Order** tab shows the entry, the
-   levels, the risk and reward in pips, and the risk:reward live.
-3. Click **Place order**. A market order fills at the current close.
-4. Play or step the replay. When a revealed bar reaches the stop or the target, the trade
-   closes there and a message reports the result. If one bar reaches both, the trade closes at
-   the stop: a bar does not show which level came first, and assuming the worse one keeps the
-   statistics honest. **Close** on the **Positions** tab exits at the current close.
+1. Click **Buy / Long** or **Sell / Short** on the **Order** tab, or **Buy** / **Sell** in the
+   dock. The replay pauses and the order appears on the chart as lines for its entry, take
+   profit, and stop loss, with what each level is worth in money and in R (multiples of the
+   risk). The stop starts one average true range (14 bars) from the entry, and the target twice
+   as far, for a 1:2 risk:reward.
+2. Drag the stop and target lines, or type their prices. A line you can drag shows a grip on its
+   label.
+3. Choose the [size and leverage](#size-and-leverage).
+4. Click **Place buy order** or **Place sell order**. A market order fills at the current close.
+5. Play or step the replay. When a revealed bar reaches the stop or the target, the trade closes
+   there and a message reports the result. If one bar reaches both, the trade closes at the
+   stop: a bar does not show which level came first, and assuming the worse one keeps the
+   statistics honest.
 
-### Limit orders
+To drop an order that you have not placed, click **Cancel** or the × on its entry line. The
+order also goes away when you switch the chart to another symbol.
 
-Choose **Limit** under Buy and Sell to wait for a price instead of trading at the close. Type
-the **Limit price**, or drag the entry line on the chart: the field and the line follow each
-other. A new limit order starts half an average range from the price, below it for a buy and
-above it for a sell.
+### Size and leverage
 
-The **Type** row names the order from its side and price: a buy below the price (or a sell
-above it) is a **limit** order, and the other side waits for a breakout and is a **stop**
-order. A price equal to the current close is refused: choose **Market** for that.
+**Position size from** sets what the **Amount** field means:
 
-A placed limit order waits under **Pending orders** on the **Positions** tab, and its position
-on the chart is locked: cancel it with **Cancel order** to change it. It fills at its price when
-a later bar of the replay reaches that price, even if the price gaps past it. The bar that
-fills an order can close it only at its stop, never at its take profit, because a bar does not
-show whether the fill or the take profit came first.
+| Choice | The amount is |
+| --- | --- |
+| **Margin $** | The money you put up. The position is that amount times the leverage. |
+| **Risk %** | What you lose at the stop, in percent of the balance, fees included. |
+| **Risk $** | What you lose at the stop, in dollars, fees included. |
+
+Leverage runs from 1x to 150x, with buttons for common values. An account starts with a risk of
+1% of its start balance at 10x, and the simulator remembers your last choice. When you switch
+between the three choices, the position keeps its size and the amount is converted.
+
+Before you place, the ticket shows the position value, the margin, the liquidation price, the
+fees, and the result at the stop and at the target. It does not place an order, and says why,
+when:
+
+- The available balance does not cover the margin. A button applies a leverage or an amount
+  that fits.
+- The account has no balance left.
+- The amount is missing, or the stop and the target are not on opposite sides of the entry.
+
+When the stop lies beyond the liquidation price, the ticket warns you and offers a leverage that
+puts the stop first. You can still place the order.
+
+### Liquidation and fees
+
+Above 1x, a position has a liquidation price, drawn as its own line. It is the price where the
+loss reaches the margin minus a maintenance margin of 0.5% of the position value. One rate
+applies to every symbol; exchanges use tiers, so read it as an approximation. When a bar reaches
+the liquidation price before the stop, the trade closes there, loses its whole margin and the
+entry fee, and History marks it **Liquidated**.
+
+The fee is 0.05% of the position value on each side unless you change it, and every money figure
+is net of fees. The simulator does not model funding, spread, or slippage.
+
+### Limit and stop orders
+
+Choose **Limit / Stop** to wait for a price instead of trading at the close. Type the **Limit
+price**, or drag the entry line: the field and the line follow each other. A new order starts
+half an average range from the price, below it for a buy and above it for a sell.
+
+The entry line names the order from its side and price. A buy below the price (or a sell above
+it) is a **limit** order. The other side waits for a breakout and is a **stop** order. A price
+equal to the current close is refused: choose **Market** for that.
+
+A placed order waits on the **Pending** tab, holds its margin, and its lines are locked: to
+change it, cancel it with **Cancel order** or the × on its entry line. It fills at its price
+when a later bar of the replay reaches that price, even if the price gaps past it. The bar that
+fills an order can close it only at its stop or liquidation price, never at its take profit,
+because a bar does not show whether the fill or the target came first.
 
 ### Adjusting a running trade
 
-Once an order has filled, its position stays on the chart and you can move its
-stop while the trade runs, to cut the risk:
+An open trade is on the **Positions** tab and on the chart. You can move its stop while the trade
+runs, to cut the risk:
 
-- Drag the stop line on the chart, type a price in the **Stop loss** field on the
-  **Positions** tab, or press **SL → break-even** to move it to the entry.
+- Drag the stop line, or open the position's details, then type a **Stop loss** price or click
+  **SL → break-even**.
 - A stop can only move **closer to the price**, and it must stay beyond the current price. A
   looser stop, or one the price has already reached, is refused with a message and the stop
-  stays. The entry and the take profit cannot be moved: they snap back.
-- The card shows the stop in use and, in brackets, the one the trade started with.
+  stays. The entry and the take profit are fixed.
+- The details show the stop the trade started with once you move it.
+
+To close a trade at the current close, click **Close** on the **Positions** tab, or click the ×
+on its entry line twice.
 
 Results in R are always measured against the **original** stop. A trade closed at a stop that
 was moved to break-even is 0R, and one closed at a stop moved into profit is a gain of less
@@ -91,22 +138,55 @@ than 1R, whatever the stop's distance was when it closed.
 
 ### Trailing stop
 
-Switch on **Trailing stop** and set a distance in percent of the price, when you place the
-order or later on the **Positions** tab. The stop then follows the best price since the trade
-opened: it rises with a long (falls with a short) and keeps that distance from the best price.
-It never moves away from the price again, so a profit that has built up does not fall back to
-break-even. A trailing stop starts from the stop you set and moves only once it is closer to
-the price than that stop. A bar moves the trail only for the **next** bar: the stop that stood
+Switch on **Trailing stop** and set a distance in percent of the price, when you place the order
+or later in the position's details. The stop then follows the best price since the trade opened:
+it rises with a long (falls with a short) and keeps that distance from the best price. It never
+moves away from the price again, so a profit that has built up does not fall back to
+break-even. A trailing stop starts from the stop you set and moves only once it is closer to the
+price than that stop. A bar moves the trail only for the **next** bar: the stop that stood
 before a bar is the one that bar is tested against.
 
-Moving the replay to another bar, or leaving it, cancels the open trades and the pending
-orders: they are not recorded.
+Moving the replay to another bar, or leaving it, cancels the open trades and the pending orders:
+they are not recorded.
 
-### Methods
+The order lines show on every timeframe of the symbol, but a trade or order moves only with bars
+of the timeframe you placed it on. The lines are not drawings, so the Long/Short Position
+drawing tool stays free for your own analysis.
+
+### The account dock
+
+The dock under the chart shows the account of the active method:
+
+| Figure | What it is |
+| --- | --- |
+| **Balance** | The start balance plus the net result of every closed trade. |
+| **Equity** | The balance plus what the open positions would net if closed now. |
+| **Used margin** | The margin that open positions and pending orders hold. |
+| **Since start** | The change of the balance in money and percent, and the net result in R. |
+| **Win rate** | The share of closed trades that gained. |
+
+Below are the **Positions**, **Pending**, **History**, and **Stats** tabs. Open a row's details to
+see and change more. You can collapse or close the dock: the trades and their lines stay. Open
+the panel again, or place an order, to bring the dock back.
+
+### Methods and accounts
 
 Group your backtests by the way you trade. On the **Methods** tab, type a name such as `S&R` or
-`Breakout` and select **Add method**. Each method gets a card with its number of trades, its win
-rate, its net result in R, and where its last replay stood (symbol, timeframe, and bar).
+`Breakout`, set a start balance, and select **Add method**. Each method gets a card with its
+number of trades, win rate, net result in R, balance, and where its last replay stood (symbol,
+timeframe, and bar).
+
+Each method has its own demo account, and trades without a method share the **No method**
+account. Open **Account** on a card to set:
+
+| Setting | Default | Applies to |
+| --- | --- | --- |
+| **Start balance, $** | 10,000 | Every balance of the account. |
+| **Fee per side, %** | 0.05 | Orders you place after the change. |
+| **Risk assumed for older trades, $** | 1% of the start balance | Trades saved without a size. |
+
+A trade saved without a size, from an earlier version, counts as its result in R times the
+assumed risk. A money figure that includes such a trade carries **≈**.
 
 - **Choose the active method** with the **Method** menu at the top of the **Order** tab. Every
   order you place joins the active method, and keeps it even if you switch methods before a
@@ -115,81 +195,97 @@ rate, its net result in R, and where its last replay stood (symbol, timeframe, a
   and timeframe, and starts the bar replay again at its last bar. If the symbol cannot be
   opened (for example, its data source is blocked on your network), the method still becomes
   active and a message explains why the replay did not start.
-- **Move a trade** to another method with the **Method** menu on its card in the **History**
+- **Move a trade** to another method with the **Method** menu in its details on the **History**
   tab.
 - **Rename** a method from its card, or **Delete method** (click twice to confirm). Its trades
   are kept and move to **No method**.
 
-Trades placed before you had methods, and trades whose method was deleted, are on the **No
-method** card. Methods are saved with the workspace and in the backup file.
+Methods and account settings are saved with the workspace and in the backup file.
 
-### History and statistics
+### History
 
-Closed trades go to the **History** tab, newest first, each with its side, entry and exit, its
-result in R (multiples of the risk) and in pips, and how it closed. The **Symbol** and **Method**
-menus at the top narrow the list to one market and one method; the same market written with or
-without its exchange (`binance:BTCUSDT`, `BTCUSDT`) counts as one. The filters change only what
-the list shows: exports and **Clear history** still cover every trade. Remove one trade with its
-trash button, or every trade with **Clear history** (click twice to confirm). The trades are
-saved with the rest of the workspace when you use `persist`. The candles and screenshots of
-each trade are kept in your browser (see [Trade journal and dataset](#trade-journal-and-dataset)).
+Closed trades go to the **History** tab, newest first, each with its result in money and in R,
+its entry and exit, how it closed, its levels, and the balance it left. A trade's details hold
+its tags, note, method, screenshots, risk:reward, and result in pips. The **Symbol** and
+**Method** menus narrow the list; the same market written with or without its exchange
+(`binance:BTCUSDT`, `BTCUSDT`) counts as one. The filters change only what the list shows:
+exports and **Clear history** still cover every trade.
 
-The **Stats** tab shows your results as figures and charts. The **Method** menu at the top shows
-one method, all of them, or the trades with no method; it follows the active method until you
-pick one. The **Statistics for** menu under it scopes everything below to the chart's symbol or
-to all symbols. From top to bottom:
+Remove one trade with its trash button, or every trade with **Clear history** (click twice to
+confirm). Balances and statistics follow the trades that remain. The trades are saved with the
+rest of the workspace when you use `persist`. The candles and screenshots of each trade are kept
+in your browser (see [Trade journal and dataset](#trade-journal-and-dataset)).
 
-- **Net result**: the sum of every result in R (multiples of the risk), with the number of
-  trades and the net in pips under it.
-- **Win rate**: the share of profitable trades, with a bar split into wins, losses, and
-  breakeven trades (closed exactly at their entry), and their counts.
-- **Figures**: the average result per trade, the maximum drawdown (the largest fall of the
-  running result from its highest point, in R and in pips), the longest losing streak (with the
-  longest winning streak under it), and the total number of trades.
-- **Equity curve**: the running result in R after each trade. A curve that climbs steadily
-  means your plan is working; long flat or falling stretches show where it is not.
-- **Results per trade**: one bar per trade, above zero for a gain and below for a loss. With
-  more than 50 trades, the chart shows the newest 50.
-- **Drawdown**: how far below its best the running result stood after each trade.
+### Statistics
+
+The **Stats** tab opens over the chart; **Shrink** returns to the chart. At the top:
+
+- **Method** shows one method, all of them, or the trades with no method. It follows the active
+  method until you pick one.
+- **Statistics for** scopes the figures to all symbols or to the chart's symbol.
+- **$**, **R**, **%** sets the unit. **%** is available when the figures belong to one account:
+  all symbols, and one method (or no methods at all).
+
+The page answers four questions, then shows the detail:
+
+- **Profit or loss?** The net result and the number of trades and, for one account, the change
+  in percent and the balance from start to now.
+- **How often do you win?** The share of winning trades, with wins, losses, and breakeven
+  trades (closed exactly at their entry).
+- **Are wins bigger than losses?** The average win beside the average loss.
+- **How far did you fall?** The largest fall of the running result from its highest point, and
+  the longest losing streak.
+- **Balance after each trade** is a line through every trade. When the figures cover more than
+  one account, it is **Result after each trade**.
+- **Profit and loss per trade** is one bar per trade, the newest 50.
+- **What to learn** puts the figures into short sentences.
+
+**Details for analysis** holds the rest:
+
+- Average result per trade, net pips, maximum drawdown, losing and winning streaks, total
+  trades, fees paid, liquidations, largest loss, and average leverage.
 - **Target ratios**: for each risk:reward from 1:1 to 1:5, how often trades moved that far in
   their favor before their stop, and the expectancy (the average result per trade in R, had
   every trade used that target). The **Recommended** ratio is the one with the best positive
   expectancy, once at least 10 trades have a known outcome at that ratio. A trade that closed
   at its own target below a ratio says nothing about that ratio, so it does not count there.
   **Show as table** lists the same values as a table.
+- **Pip size**: see below.
 
 Hover a chart to read the value at a trade.
 
 ### Pip size
 
 A pip defaults to the symbol's smallest price step (its tick size, for example 0.01 on
-BTCUSDT), which makes pip counts large on such symbols. With **This symbol** selected, set the
-**Pip size** card at the bottom of the Stats tab to the size you count in, for example 1 to
-count BTCUSDT in whole dollars. The setting applies to that symbol's past and future trades,
-and it is saved with the workspace. Clear the field to go back to the tick size.
+BTCUSDT), which makes pip counts large on such symbols. Open **Details for analysis** and set
+**Pip size** for the chart's symbol to the size you count in, for example 1 to count BTCUSDT in
+whole dollars. The setting applies to that symbol's past and future trades, and it is saved with
+the workspace. Clear the field to go back to the tick size.
 
 ### Trade journal and dataset
 
 Each trade keeps what you need to study it later. Everything stays in your browser (its
 IndexedDB storage); nothing is sent anywhere.
 
-- **Two screenshots.** One is taken when you place the order, with the entry, stop, and target
-  drawn on the chart; the other when the trade closes. Both show on the trade's card in History
-  as thumbnails; click one to see both larger. Turn **Save screenshots** off to keep only the
-  candles. Trades closed before this existed have no screenshots.
+- **Two screenshots.** One is taken when you place the order, with the order lines on the
+  chart; the other when the trade closes, if the chart still shows its symbol. Both show in the
+  trade's details on the **History** tab as thumbnails; click one to see both larger. Turn
+  **Save screenshots** off, at the bottom of that tab, to keep only the candles. Trades closed
+  before screenshots existed have none.
 - **Candles.** Each trade saves the 200 bars up to the bar you placed the order on (that bar
   included) and every bar the replay revealed after it until the trade ended. No bar after the
   placement bar is in the "before" part, even when more history is loaded.
 - **Tags and a note.** Type tags (separated by commas, for example `breakout, pullback`) and a
-  short note in the Order tab before you place, or edit them later on the trade's card. Tags
+  short note in the Order tab before you place, or edit them later in the trade's details. Tags
   stay for your next order; the note clears.
 - **Orders that did not fill.** A limit order you cancel, or one the replay ends before its
   price comes, is listed under **Not filled** in History with its candles. These orders never
   count in the statistics.
 
-**Export backup** writes one file, `vela-trades-<date>.json`, with the trades, the orders that
-did not fill, their candles, the pip sizes, and (when **Include screenshots in backup** is on)
-their screenshots. **Import** reads such a file back: it adds what you do not have and never
+The export and import buttons are at the bottom of the **History** tab. **Export backup**
+writes one file, `vela-trades-<date>.json`, with the trades, the orders that did not fill, their
+candles, the pip sizes, the methods and account settings, and (when **Include screenshots in
+backup** is on) their screenshots. **Import** reads such a file back: it adds what you do not have and never
 overwrites a trade with the same id, and it says how many it added, how many were already
 there, and how many entries it could not use. A file in another format, or made by a newer
 version, is refused without changing anything.
@@ -200,7 +296,7 @@ it in Python with `pandas.read_json(path, lines=True)`.
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Version of this format (1). Check it before reading a file. |
+| `schema` | Version of this format (2). Check it before reading a file. |
 | `id`, `symbol`, `timeframe`, `side` | The trade, its market, and `long` or `short`. |
 | `entry`, `tp`, `pip` | Entry price, take profit, and one pip in price units. |
 | `initial_sl`, `final_sl` | The stop the trade started with, and the stop it ended with. |
@@ -211,6 +307,9 @@ it in Python with `pandas.read_json(path, lines=True)`.
 | `outcome` | `tp`, `sl`, `manual`, or for orders that did not fill `cancelled` or `unfilled`. |
 | `result_r` | The result in multiples of the risk of the original stop; `null` for orders that did not fill. |
 | `mfe_r`, `mae_r` | The furthest the price moved for and against the trade, in the same multiples. |
+| `notional`, `leverage`, `fee_rate` | The position value in USD, the leverage, and the fee per side in percent; `null` for a trade without a size. |
+| `liquidated` | Whether the trade was liquidated. Its `outcome` is `sl`. |
+| `method_id` | The method the trade belongs to, or `null`. |
 | `stop_moved` | Whether the stop changed after the order. |
 | `tags`, `note` | Your labels (`[]` and `null` when empty). |
 | `context` | Candles `[time, open, high, low, close, volume]` up to and including the placement bar. Never holds a later bar. Volume is 0 when the data source gives none. |
