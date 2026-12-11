@@ -89,6 +89,8 @@ const stamp = (): string => new Date().toISOString().slice(0, 10);
 
 export class SimSession {
     private current: Vela | null = null;
+    /** Whether the chart shows lines of the simulator: without any, its order lines are the host's. */
+    private drew = false;
     private chartOffs: Array<() => void> = [];
     private readonly offs: Array<() => void> = [];
     private readonly changeListeners = new Set<() => void>();
@@ -322,7 +324,7 @@ export class SimSession {
     bindChart(chart: Vela): void {
         if (chart === this.current) return;
         for (const off of this.chartOffs.splice(0)) off();
-        this.current?.orderLines.clear();
+        this.clearLines();
         this.current = chart;
         this.armed = null;
         this.chartOffs.push(
@@ -400,23 +402,31 @@ export class SimSession {
         if (!chart) return;
         const quote = this.quote();
         const sized = quote && quote.notional > 0 && !quote.warnings.some((w) => w.kind === 'levels');
-        chart.orderLines.set(
-            simOrderLines({
-                symbol: chart.market.symbol ?? '',
-                sameMarket: (a, b) => this.marketKey(a) === this.marketKey(b),
-                draft: this.draftState,
-                draftLeverage: this.prefs.leverage,
-                draftMoney: sized ? { notional: quote.notional, leverage: this.prefs.leverage, feeRate: this.account().feeRate } : null,
-                pending: this.engine.pendingOrders,
-                open: this.engine.openTrades,
-                closing: this.closing,
-                armed: this.armed,
-                priceOf: (symbol) => this.lastBarOf(symbol)?.close,
-                text: this.linesText(),
-                money: (value, sign) => fmtMoney(this.ctx, value, sign),
-                ratio: (r) => signedR(this.ctx.i18n.format, r),
-            }),
-        );
+        const next = simOrderLines({
+            symbol: chart.market.symbol ?? '',
+            sameMarket: (a, b) => this.marketKey(a) === this.marketKey(b),
+            draft: this.draftState,
+            draftLeverage: this.prefs.leverage,
+            draftMoney: sized ? { notional: quote.notional, leverage: this.prefs.leverage, feeRate: this.account().feeRate } : null,
+            pending: this.engine.pendingOrders,
+            open: this.engine.openTrades,
+            closing: this.closing,
+            armed: this.armed,
+            priceOf: (symbol) => this.lastBarOf(symbol)?.close,
+            text: this.linesText(),
+            money: (value, sign) => fmtMoney(this.ctx, value, sign),
+            ratio: (r) => signedR(this.ctx.i18n.format, r),
+        });
+        if (!next.lines.length && !next.zones.length) return this.clearLines();
+        this.drew = true;
+        chart.orderLines.set(next);
+    }
+
+    /** Take the simulator's lines off the chart, if it has any there. */
+    private clearLines(): void {
+        if (!this.drew) return;
+        this.drew = false;
+        this.current?.orderLines.clear();
     }
 
     private linesText(): SimLinesText {
@@ -876,7 +886,7 @@ export class SimSession {
     destroy(): void {
         this.continueSeq += 1; // a Continue still waiting for its market stops here
         this.cancelWait?.();
-        this.current?.orderLines.clear();
+        this.clearLines();
         for (const off of this.chartOffs.splice(0)) off();
         for (const off of this.offs.splice(0)) off();
         this.changeListeners.clear();

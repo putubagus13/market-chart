@@ -230,6 +230,33 @@ describe('orders on the chart', () => {
         expect(toasts.some(([m]) => m.includes('Liquidated'))).toBe(true);
     });
 
+    it("leaves the host's order lines alone while it has none of its own", async () => {
+        const { session, chart, lineIds, emitChart } = setupSession();
+        const mine = (): void => void chart.orderLines.set({ lines: [{ id: 'mine', price: 100, tone: 'neutral', label: 'Mine' }] });
+        mine();
+        emitChart('market:changed');
+        emitChart('locale:changed');
+        session.setPrefs({ leverage: 25 });
+        expect(lineIds()).toEqual(['mine']);
+        // Leaving for another chart, or going away, takes only what the simulator drew.
+        session.bindChart(makeFakeChart().chart);
+        expect(lineIds()).toEqual(['mine']);
+        session.bindChart(chart);
+        session.destroy();
+        expect(lineIds()).toEqual(['mine']);
+    });
+
+    it('takes its lines off the chart once its orders are gone', async () => {
+        const { session, lineIds } = setupSession();
+        await session.openDraft('long');
+        expect(lineIds()).toContain('draft:sl');
+        session.cancelDraft();
+        expect(lineIds()).toEqual([]);
+        await session.openDraft('short');
+        session.destroy();
+        expect(lineIds()).toEqual([]);
+    });
+
     it('places an order on a renderer without order lines', async () => {
         const { session, chart } = setupSession();
         (chart.orderLines as unknown as { supported: boolean }).supported = false;
