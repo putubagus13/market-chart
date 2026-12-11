@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The simulator's Stats tab: the plain-language answers, the balance and per-trade charts, the
 // lessons, and the technical figures under Details, scoped by method and symbol.
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { SimStatsView } from '../src/widget/trading-sim/sim-stats-view';
 import { PipSizes } from '../src/widget/trading-sim/pip-sizes';
 import { MethodBook } from '../src/widget/trading-sim/methods';
@@ -53,7 +53,7 @@ function setup(locale = 'en') {
         await flush();
     };
     const relocale = (next: string): void => void (i18n = createTranslator({ locale: next }));
-    return { view, pips, toast, $, $$, section, text, shown, unit, relocale };
+    return { host, view, pips, toast, $, $$, section, text, shown, unit, relocale };
 }
 
 function withMethods() {
@@ -385,5 +385,88 @@ describe('statistics per method and symbol', () => {
         expect(m.shown(picker())).toBe(false);
         m.view.render([], 'BTC');
         expect(m.shown(picker())).toBe(false);
+    });
+});
+
+describe('sharing the result', () => {
+    const made: Blob[] = [];
+
+    beforeEach(() => {
+        made.length = 0;
+        URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+            made.push(blob as Blob);
+            return `blob:stats/${made.length}`;
+        });
+        URL.revokeObjectURL = vi.fn();
+    });
+
+    const control = (s: ReturnType<typeof setup>): HTMLElement | null => s.$<HTMLElement>('[data-action="share"]');
+    const dialog = (s: ReturnType<typeof setup>): HTMLElement | null => s.host.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+    /** Open the dialog from the tab, and read the SVG its preview shows. */
+    async function preview(s: ReturnType<typeof setup>): Promise<string> {
+        control(s)!.click();
+        await vi.waitFor(() => expect(dialog(s)).not.toBeNull());
+        const src = dialog(s)!.querySelector<HTMLImageElement>('img[data-part="preview"]')!.src;
+        const svg = await made[Number(src.split('/').pop()) - 1]!.text();
+        dialog(s)!.querySelector<HTMLElement>('[data-action="cancel"]')!.click();
+        await vi.waitFor(() => expect(dialog(s)).toBeNull());
+        return svg;
+    }
+
+    it('offers Share only when there is a result to share', () => {
+        const s = setup();
+        s.view.render([], 'BTC');
+        expect(s.shown(control(s))).toBe(false);
+        s.view.render(sequence(), 'BTC');
+        expect(s.shown(control(s))).toBe(true);
+        s.view.render([], 'BTC');
+        expect(s.shown(control(s))).toBe(false);
+    });
+
+    it('puts a share icon before the label of the Share button', () => {
+        const s = setup();
+        s.view.render(sequence(), 'BTC');
+        const button = control(s)!;
+        const icon = button.querySelector('svg');
+        expect(icon).not.toBeNull();
+        expect(button.textContent?.trim()).toBe('Share');
+        expect(button.firstElementChild?.contains(icon)).toBe(true); // the icon comes first, the label after it
+    });
+
+    it('opens the Share dialog inside the chart when it is pressed', async () => {
+        const s = setup();
+        s.view.render(sequence(), 'BTC');
+        expect(dialog(s)).toBeNull();
+        control(s)!.click();
+        await vi.waitFor(() => expect(dialog(s)).not.toBeNull());
+        expect(dialog(s)!.querySelector('[data-field="name"]')).not.toBeNull();
+    });
+
+    // The card must say what the tab says: a number that differs between the two is a wrong answer to share.
+    it.each([
+        ['usd', () => [won(0), won(1), closed(2, 'sl', { ...money }), won(3)]],
+        ['r', () => sequence()],
+        ['percent', () => [won(0), won(1), closed(2, 'sl', { ...money }), won(3)]],
+    ] as const)('shows the figures the tab shows, in %s', async (unit, trades) => {
+        const s = setup();
+        s.view.render(trades(), 'BTC');
+        await s.unit(unit);
+        expect(s.view.el.querySelector<HTMLElement>(`[data-unit="${unit}"]`)!.getAttribute('data-state')).toBe('on');
+        const hero = s.section('net').querySelector('.vela-sim-hero')!.textContent!;
+        const winRate = s.section('winrate').querySelector('.vela-sim-big')!.textContent!;
+        const drawdown = s.section('fall').querySelector('.vela-sim-big')!.textContent!;
+        expect(hero).not.toBe('');
+        const svg = await preview(s);
+        expect(svg).toContain(`>${hero}<`);
+        expect(svg).toContain(`>${winRate}<`);
+        expect(svg).toContain(drawdown);
+    });
+
+    it('names the scope on the card: all symbols, or the chart symbol', async () => {
+        const s = setup();
+        s.view.render(sequence().map((trade) => ({ ...trade, symbol: 'BINANCE:BTCUSDT' })), 'BINANCE:BTCUSDT');
+        expect(await preview(s)).toContain('All symbols');
+        s.view.setScope('symbol');
+        expect(await preview(s)).toContain('>BTCUSDT<');
     });
 });

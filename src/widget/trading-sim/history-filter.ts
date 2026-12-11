@@ -20,7 +20,8 @@ export function filterHistory<T extends { symbol: string; methodId?: string }>(i
     return f.symbol === ALL ? ofMethod : ofMethod.filter((x) => keyOf(x.symbol) === f.symbol);
 }
 
-const tickerOf = (symbol: string): string => symbol.replace(/^[^:]*:/, '');
+/** A market key without its venue: `BINANCE:BTCUSDT` reads `BTCUSDT`. */
+export const tickerOf = (symbol: string): string => symbol.replace(/^[^:]*:/, '');
 
 /** The markets the history holds, as keys, each once, sorted by ticker (then by the whole key, so venues stay apart). */
 export function historySymbols(items: readonly { symbol: string }[], keyOf: SymbolKey = asIs): string[] {

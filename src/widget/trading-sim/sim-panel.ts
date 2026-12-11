@@ -25,6 +25,7 @@ import { PositionsView } from './positions-view';
 import { HistoryView } from './history-view';
 import { TEXT } from './sim-text';
 import { SIM_KEY, SIM_ORIGINAL_KEY, extrasOf, restoreOriginal, restoreSim, serializeSim } from './sim-storage';
+import { SHARE_KEY, restoreShareName, serializeShareName } from './share-name';
 
 registerIcon('trade', svg16('<path d="M2 12.5 6 8.5l2.5 2.5L14 5.5"/><path d="M10.5 5.5H14V9"/>'));
 
@@ -300,5 +301,12 @@ export function installTradingSimulator(): void {
         scope: 'global',
         serialize: (ctx) => extrasOf(ctx).original,
         restore: (payload, ctx) => restoreOriginal(payload, extrasOf(ctx)),
+    });
+    // The name last put on a share card; apart from the simulator's own record, which it must never invalidate.
+    registerStatePersistence({
+        key: SHARE_KEY,
+        scope: 'global',
+        serialize: (ctx) => serializeShareName(ctx),
+        restore: (payload, ctx) => restoreShareName(payload, ctx),
     });
 }

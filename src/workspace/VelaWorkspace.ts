@@ -90,6 +90,7 @@ import { t } from '@luxalgo/vela-ui/t';
 import { installReplayControls } from '../widget/replay/replay-controls';
 import { installWatchlist } from '../widget/watchlist/watchlist-panel';
 import { installTradingSimulator } from '../widget/trading-sim/sim-panel';
+import type { ShareCardOption } from '../widget/trading-sim/share-brand';
 
 // Built-in trading tools: contributions through the public seams, like any plugin's.
 installReplayControls();
@@ -118,6 +119,10 @@ export interface VelaWorkspaceOptions extends Omit<VelaOptions, 'height'>, VelaS
      *  `'vela.watchlist'`). It replaces the panel a saved document had open, and keeps the widths and pins the
      *  user set. An id no panel has leaves the dock as it was. Default: none. */
     openPanel?: string;
+    /** The brand the trade simulator puts on the result card its Stats tab shares: a name, an icon, an address,
+     *  a QR code and fonts (see `ShareBrand`), given whole or as a function the dialog calls when it first opens.
+     *  Optional: without it the card carries no brand. */
+    shareCard?: ShareCardOption;
     /** The quick-switch timeframe chips in the topbar, as chart timeframe values (`'5'`, `'60'`, `'D'`…), until
      *  the user stars their own: a saved set wins over this default. Default: none. */
     timeframeFavorites?: string[];
@@ -1236,6 +1241,7 @@ export class VelaWorkspace {
             toast: (message, kind) => this.toastHost.show(message, kind),
             stateDirty: () => this.markStateDirty(),
             replay: this.replay,
+            shareCard: () => this.opts.shareCard,
             topbar: this.topbarItems,
             panels: () => (this.dockView ??= this.dock.view()),
             sidebar: this.sidebarCtl,

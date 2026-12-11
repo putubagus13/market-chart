@@ -15,6 +15,7 @@
 //
 // …which is exactly what the addon's own playground does (repos/Vela-pinets, port 5192).
 import { VelaWorkspace } from '../src/workspace';
+import { loadShareBrand } from '../app/share-brand';
 import { BinanceProvider } from '../src/data/providers/binance';
 import { addSampleMarks } from './marks';
 import { DemoEngine, DEMO_SCRIPTS } from './demo-engine';
@@ -38,6 +39,7 @@ const ws = new VelaWorkspace('#chart', {
     providers: { binance: () => new BinanceProvider() },
     engines: { demo: () => new DemoEngine() }, // swap for `pine: () => new PineWorkerEngine()` (see the header)
     defaultLanguage: 'demo', // scripts added without a `language` run on the engine above
+    shareCard: loadShareBrand, // the brand on the trade simulator's share card: ChartLab's, as the app gives it (without it the card is plain)
     // No script manifest: the indicators dialog lists the built-in catalog only. Scripts
     // reach the chart through the Code panel below (or an `indicators` manifest — see the
     // commented option further down).

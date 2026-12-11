@@ -7,6 +7,7 @@ import type { DockedStrip, DockStripOptions, FullscreenControl, PanelDockView, S
 import type { ChartCell } from './ChartCell';
 import type { WorkspaceReplay } from './WorkspaceReplay';
 import type { Translator } from '../core/i18n/types';
+import type { ShareCardOption } from '../widget/trading-sim/share-brand';
 
 /** The extended context a workspace hands to contributed actions/attachments. */
 export interface WorkspaceWidgetContext extends WidgetContext {
@@ -19,6 +20,8 @@ export interface WorkspaceWidgetContext extends WidgetContext {
     /** Bar replay across every cell on one clock (`workspace.replay`) — drive this rather
      *  than one cell's `chart.replay`, so every chart replays together. */
     replay: WorkspaceReplay;
+    /** The host's `shareCard` option (the brand the simulator's share card carries), when it gave one. */
+    readonly shareCard?: ShareCardOption;
 }
 
 /** What the context builder reads from the workspace (an interface, not the class —
@@ -39,6 +42,8 @@ export interface ContextHost {
     /** Debounced dirty mark — third-party persistable state changed (`ctx.stateChanged()`). */
     stateDirty(): void;
     replay: WorkspaceReplay;
+    /** The host's `shareCard` option, if it gave one. */
+    shareCard(): ShareCardOption | undefined;
     topbar: TopbarItems;
     /** The dock's view — a function: the context is built before the dock exists. */
     panels(): PanelDockView;
@@ -91,6 +96,9 @@ export function buildContext(host: ContextHost): WorkspaceWidgetContext {
         },
         setActiveCell: (id) => host.setActiveCell(id),
         replay: host.replay,
+        get shareCard() {
+            return host.shareCard();
+        },
         topbar: host.topbar,
         get panels() {
             return host.panels();

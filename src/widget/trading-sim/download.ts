@@ -2,7 +2,11 @@
 // leaves an element behind in the page.
 
 export function downloadText(doc: Document, filename: string, text: string, mime: string): void {
-    const url = URL.createObjectURL(new Blob([text], { type: mime }));
+    downloadBlob(doc, filename, new Blob([text], { type: mime }));
+}
+
+export function downloadBlob(doc: Document, filename: string, blob: Blob): void {
+    const url = URL.createObjectURL(blob);
     const link = Object.assign(doc.createElement('a'), { href: url, download: filename, hidden: true });
     doc.body.append(link);
     link.click();

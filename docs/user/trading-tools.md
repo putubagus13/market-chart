@@ -262,6 +262,45 @@ BTCUSDT), which makes pip counts large on such symbols. Open **Details for analy
 whole dollars. The setting applies to that symbol's past and future trades, and it is saved with
 the workspace. Clear the field to go back to the tick size.
 
+### Share a result
+
+**Share** sits at the end of the filters on the **Stats** tab. It appears once the figures cover
+at least one closed trade, and it turns what the tab shows into a picture you can post.
+
+1. Type your name or a handle in **Your name**. This step is optional, and the workspace
+   remembers the name with the rest of its saved state. A name without spaces appears as a
+   handle (`@yourname`); the card also shows your initials in a circle. Leave the field empty
+   to leave your name off the card.
+2. Choose a file type: **PNG** (the default), **JPG**, or **SVG**. PNG and JPG are 1080 × 1350
+   pixels, a 4:5 portrait that Instagram and X show in full. SVG is the same card as a vector
+   file. The card fills the whole picture: in PNG and SVG its rounded corners are transparent,
+   and a JPG, which cannot be transparent, has square corners.
+3. Check the preview, which updates as you type, then select **Download**. The file is named
+   `backtest-result-` followed by today's date.
+
+The card follows the tab. Set the filters and the unit first, then select **Share**:
+
+- The two tags under the header name the filters in force: the symbol (or all symbols) and, when
+  you have methods, the method.
+- **Net result** is in the unit on screen, with the number of trades and the average result per
+  trade.
+- For **$** and **%** on one account, the card also shows the balance from start to now.
+- **Win rate** shows wins, losses, and breakeven trades. Below it are the ratio of the average
+  win to the average loss, the maximum drawdown, and the longest winning and losing streaks.
+- The footer shows your name and the months the trades span. A `≈` marks money that includes
+  trades without a size, as on the tab.
+
+The card's colors follow the average result per trade, measured in R: **PROFIT** (green) above
++0.05R, **LESSON** (coral) below −0.05R, and **BREAKEVEN** (blue) in between.
+
+PNG and JPG look the same everywhere. An SVG carries its fonts inside the file, but a design
+tool that ignores embedded fonts replaces them with its own. Export a PNG when the lettering
+must stay exact.
+
+A host application can put its own name, logo, address, QR code, and fonts on the card with the
+workspace's `shareCard` option: see [Branding the share card](./workspace.md#branding-the-share-card).
+Without it, the card carries no brand.
+
 ### Trade journal and dataset
 
 Each trade keeps what you need to study it later. Everything stays in your browser (its

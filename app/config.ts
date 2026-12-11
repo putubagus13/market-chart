@@ -8,6 +8,7 @@ import { CoinbaseProvider } from '../src/data/providers/coinbase';
 import { HyperliquidProvider } from '../src/data/providers/hyperliquid';
 import type { EmbedParams } from './embed';
 import { DEFAULT_SOURCE, type Source } from './source';
+import { loadShareBrand } from './share-brand';
 
 /** The localStorage key the workspace saves itself under: its own, not the playground's. */
 export const PERSIST_KEY = 'chartlab';
@@ -62,5 +63,6 @@ export function buildWorkspaceOptions(p: EmbedParams, source: Source = DEFAULT_S
         // Inside the landing's iframe the chart must not pull focus away from the host page.
         autofocus: !p.embedded,
         settings: { hidden: ['advanced'] },
+        shareCard: loadShareBrand, // the brand on the result card the simulator shares; loaded when the dialog first opens
     };
 }

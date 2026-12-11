@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BINANCE_FUTURES_RELAY, WATCHLIST_PANEL, buildWorkspaceOptions, takeWatchlistDefault } from '../app/config';
+import { loadShareBrand } from '../app/share-brand';
 import type { EmbedParams } from '../app/embed';
 import { SOURCES } from '../app/source';
 import type { BinanceProvider } from '../src/data/providers/binance';
@@ -24,6 +25,10 @@ describe('buildWorkspaceOptions', () => {
         expect(buildWorkspaceOptions(embedded).symbol).toBe('binance:BTCUSDT');
         expect(buildWorkspaceOptions(embedded, SOURCES[1]).symbol).toBe('hyperliquid:BTC');
         expect(buildWorkspaceOptions(embedded, SOURCES[2]).symbol).toBe('coinbase:BTC-USD');
+    });
+
+    it('gives the simulator\'s share card the ChartLab brand, loaded when first needed', () => {
+        expect(buildWorkspaceOptions(embedded).shareCard).toBe(loadShareBrand);
     });
 
     it('persists under its own storage key, not the playground one', () => {

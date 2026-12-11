@@ -7,7 +7,7 @@ import type { WidgetContext } from '../contributions';
 import { injectChromeStyles } from '../../ui/chromeStyles';
 import { css } from '@luxalgo/vela-ui/css';
 import { t } from '@luxalgo/vela-ui/t';
-import { iconEl } from '@luxalgo/vela-ui/icons';
+import { iconEl, registerIcon, svg16 } from '@luxalgo/vela-ui/icons';
 import { createSelect } from '@luxalgo/vela-ui/select';
 import { createToggleGroup, type ToggleGroupHandle } from '@luxalgo/vela-ui/toggle-group';
 import { createEmpty } from '@luxalgo/vela-ui/empty';
@@ -17,17 +17,27 @@ import { createLineChart, type LineChartHandle, type LineChartProps } from '@lux
 import { createBarChart, type BarChartHandle } from '@luxalgo/vela-ui/bar-chart';
 import { createBadge } from '@luxalgo/vela-ui/badge';
 import { createInput } from '@luxalgo/vela-ui/input';
+import { createButton, type ButtonHandle } from '@luxalgo/vela-ui/button';
 import { closedNet, resolveAccount, type Account } from './account';
 import { computeMoneyStats, lessonsOf, type Lesson, type MoneyStats, type StatsSource, type StatsUnit } from './money-stats';
-import { resultR, type SimTrade } from './sim-engine';
+import type { SimTrade } from './sim-engine';
 import { computeStats } from './sim-stats';
 import { buildStatsModel, signedR, type StatsModel } from './sim-stats-model';
 import type { PipSizes } from './pip-sizes';
 import { parsePositiveNumber } from './parse-number';
 import { tradesOfMethod, type MethodBook } from './methods';
+import { tickerOf } from './history-filter';
 import { METHOD_TEXT, NO_METHOD } from './method-cards';
 import { fmtNum } from './sim-dom';
+import { approx, estimatesOf, percentText, valueText, type Estimates } from './stats-text';
+import { shareCardOf } from './share-brand';
+import { openShareDialog, type ShareDialogHandle } from './share-dialog';
+import { tradeRange, type ShareInput } from './share-model';
+import { SHARE_TEXT } from './share-text';
 import { TEXT as SIM_TEXT, fmtMoney } from './sim-text';
+
+// Three joined nodes: the sign for sharing, which the kit's icons do not include.
+registerIcon('share', svg16('<circle cx="12" cy="3.5" r="1.8"/><circle cx="4" cy="8" r="1.8"/><circle cx="12" cy="12.5" r="1.8"/><path d="M5.6 7.1 10.4 4.4M5.6 8.9l4.8 2.7"/>'));
 
 const TEXT = {
     scope: msg('widget.sim.scope', 'Statistics for'),
@@ -188,13 +198,6 @@ const FIGURE_LABELS: Record<Figure, (typeof TEXT)[keyof typeof TEXT]> = {
     leverage: TEXT.avgLeverage,
 };
 
-/** Which money figures count a trade without a size, and so read `≈`. */
-interface Estimates {
-    any: boolean;
-    win: boolean;
-    loss: boolean;
-}
-
 export class SimStatsView {
     readonly el: HTMLElement;
     private scope: 'symbol' | 'all' = 'all';
@@ -217,10 +220,17 @@ export class SimStatsView {
     private balanceIsMoney = true;
     private curveTrades = 0;
 
+    /** What the Share dialog turns into a card: the figures on screen, kept from the last paint. */
+    private shareInput: ShareInput | null = null;
+    private shareHandle: ShareDialogHandle | null = null;
+    private sharing = false;
+
     private methodRow!: HTMLElement;
     private methodSig = '';
     private scopeSelect!: ReturnType<typeof createSelect>;
     private units!: ToggleGroupHandle;
+    private shareButton!: ButtonHandle;
+    private shareRow!: HTMLElement;
     private empty!: ReturnType<typeof createEmpty>;
     private body!: HTMLElement;
     private cards!: Record<Section | 'ratios' | 'pip', CardHandle>;
@@ -297,7 +307,10 @@ export class SimStatsView {
             onValueChange: (v) => this.setUnit(v === 'r' || v === 'percent' ? v : 'usd'),
         });
         this.units.el.querySelectorAll<HTMLElement>('[data-slot="toggle-group-item"]').forEach((button, i) => (button.dataset.unit = UNITS[i]));
-        const filters = this.div('vela-sim-filters', this.methodRow, this.div('vela-sim-scope', this.element('span', '', tr.t(TEXT.scope)), this.scopeSelect.el), this.units.el);
+        this.shareButton = createButton({ text: tr.t(SHARE_TEXT.button), icon: 'share', size: 'sm', variant: 'outline', onClick: () => this.openShare() });
+        this.shareButton.el.dataset.action = 'share';
+        this.shareRow = this.div('vela-sim-share', this.shareButton.el);
+        const filters = this.div('vela-sim-filters', this.methodRow, this.div('vela-sim-scope', this.element('span', '', tr.t(TEXT.scope)), this.scopeSelect.el), this.units.el, this.shareRow);
 
         this.empty = createEmpty({ icon: 'trade', title: tr.t(TEXT.emptyTitle), description: tr.t(TEXT.emptyBody) });
 
@@ -330,7 +343,7 @@ export class SimStatsView {
         this.bars = createBarChart({
             axes: true,
             yFormat: (v) => this.axisText(v, true),
-            format: (d) => this.ctx.i18n.t(TEXT.tradeTip, { n: d.label, value: this.approx(this.valueText(d.value), this.estimatedBars.has(d.label)) }),
+            format: (d) => this.ctx.i18n.t(TEXT.tradeTip, { n: d.label, value: approx(valueText(this.ctx, this.shown, d.value), this.estimatedBars.has(d.label)) }),
         });
         const plot = (size: 'lg' | 'md', chart: HTMLElement): HTMLElement => {
             const box = this.div('vela-sim-plot', chart);
@@ -388,6 +401,7 @@ export class SimStatsView {
         this.curve.destroy();
         this.bars.destroy();
         this.units.destroy();
+        this.shareButton.destroy();
         for (const f of Object.values(this.figures)) f.destroy();
         for (const c of this.figureCards.splice(0)) c.destroy();
         for (const c of Object.values(this.cards)) c.destroy();
@@ -491,14 +505,39 @@ export class SimStatsView {
         this.cards.pip.el.hidden = this.symbol === '';
         this.details.hidden = empty && this.symbol === '';
         this.paintEstimates(source, money);
+        this.shareRow.hidden = empty;
+        this.shareInput = null;
         if (!empty) {
             const stats = this.shown === 'usd' ? money : computeMoneyStats(source, this.shown);
+            const model = buildStatsModel(computeStats(source.trades, { pipOf: (trade) => this.pips.pipOf(trade) }));
             this.paintAnswers(source, stats);
             this.paintCharts(source, stats);
             this.paintLessons(money); // what to learn follows the money, whatever unit is on screen
-            this.paintDetails(source, money, buildStatsModel(computeStats(source.trades, { pipOf: (trade) => this.pips.pipOf(trade) })));
+            this.paintDetails(source, money, model);
+            this.shareInput = { money: stats, model, unit: this.shown, estimates: estimatesOf(source), chips: this.shareChips(filter), range: tradeRange(source.trades) };
         }
         if (this.symbol !== '') this.paintPip();
+    }
+
+    /** The scope the card names, as the tab names it: the symbol or all of them, then the method when the tab has methods. */
+    private shareChips(filter: MethodFilter): string[] {
+        const tr = this.ctx.i18n;
+        const chips = [this.scope === 'all' ? tr.t(TEXT.scopeAll) : tickerOf(this.symbol)];
+        const methods = this.book?.methods ?? [];
+        if (methods.length) {
+            chips.push(filter === NO_METHOD ? tr.t(METHOD_TEXT.noMethod) : (methods.find((m) => m.id === filter)?.name ?? tr.t(METHOD_TEXT.allMethods)));
+        }
+        return chips;
+    }
+
+    private openShare(): void {
+        const input = this.shareInput;
+        if (!input || this.sharing || this.shareHandle?.el.isConnected) return;
+        this.sharing = true;
+        openShareDialog(this.ctx, { input, brand: shareCardOf(this.ctx) })
+            .then((handle) => (this.shareHandle = handle))
+            .catch(() => this.ctx.toast(this.ctx.i18n.t(SHARE_TEXT.failed), 'error'))
+            .finally(() => (this.sharing = false));
     }
 
     private paintEstimates(source: StatsSource, money: MoneyStats): void {
@@ -508,27 +547,6 @@ export class SimStatsView {
         const first = ordered.findIndex((trade) => source.netOf(trade).estimated);
         this.estimatedFrom = first < 0 ? Infinity : first + 1;
         this.estimatedBars = new Set(ordered.map((trade, i) => (source.netOf(trade).estimated ? String(i + 1) : '')).filter(Boolean));
-    }
-
-    private estimates(source: StatsSource): Estimates {
-        const results = source.trades.filter((trade) => source.netOf(trade).estimated).map(resultR);
-        return { any: results.length > 0, win: results.some((r) => r > 1e-9), loss: results.some((r) => r < -1e-9) };
-    }
-
-    private approx(text: string, estimated: boolean): string {
-        return estimated ? `≈${text}` : text;
-    }
-
-    private percentText(value: number): string {
-        const sign = value >= 0.005 ? '+' : value <= -0.005 ? '−' : '';
-        return `${sign}${this.ctx.i18n.format.price(Math.abs(value), { decimals: 2 })}%`;
-    }
-
-    /** A result in the unit on screen, with its sign. */
-    private valueText(value: number): string {
-        if (this.shown === 'r') return signedR(this.ctx.i18n.format, value);
-        if (this.shown === 'percent') return this.percentText(value);
-        return fmtMoney(this.ctx, value, true);
     }
 
     /** An axis label: short, with no more decimals than the step needs. */
@@ -551,7 +569,7 @@ export class SimStatsView {
 
     /** A point of the balance line: a balance when it is one account's, else the result so far. */
     private curveTip(n: number, y: number): string {
-        const value = this.approx(this.balanceIsMoney ? fmtMoney(this.ctx, y) : this.valueText(y), this.shown !== 'r' && n >= this.estimatedFrom);
+        const value = approx(this.balanceIsMoney ? fmtMoney(this.ctx, y) : valueText(this.ctx, this.shown, y), this.shown !== 'r' && n >= this.estimatedFrom);
         return n === 0 ? this.ctx.i18n.t(TEXT.tipStart, { value }) : this.ctx.i18n.t(TEXT.tradeTip, { n: String(n), value });
     }
 
@@ -563,16 +581,16 @@ export class SimStatsView {
         const ctx = this.ctx;
         const tr = ctx.i18n;
         const fmt = tr.format;
-        const estimates = this.estimates(source);
+        const estimates = estimatesOf(source);
         // R is exact for a trade without a size; money and percent of it are not.
-        const money = (text: string): string => this.approx(text, estimates.any);
-        const result = (text: string, estimated: boolean): string => this.approx(text, estimated && this.shown !== 'r');
+        const money = (text: string): string => approx(text, estimates.any);
+        const result = (text: string, estimated: boolean): string => approx(text, estimated && this.shown !== 'r');
 
-        this.hero.textContent = result(this.valueText(stats.net), estimates.any);
+        this.hero.textContent = result(valueText(this.ctx, this.shown, stats.net), estimates.any);
         this.tone(this.hero, stats.net);
         const path: string[] = [];
         if (stats.start !== null && stats.current !== null) {
-            if (this.shown !== 'percent') path.push(money(this.percentText(stats.netPercent!)));
+            if (this.shown !== 'percent') path.push(money(percentText(this.ctx, stats.netPercent!)));
             path.push(`${fmtMoney(ctx, stats.start)} → ${money(fmtMoney(ctx, stats.current))}`);
         }
         path.push(tr.t(TEXT.tradeCount, { count: stats.count }));
@@ -605,7 +623,7 @@ export class SimStatsView {
 
         this.paintSizes(stats, estimates, result);
 
-        this.fallValue.textContent = result(this.valueText(-stats.drawdown || 0), estimates.any);
+        this.fallValue.textContent = result(valueText(this.ctx, this.shown, -stats.drawdown || 0), estimates.any);
         this.tone(this.fallValue, -stats.drawdown);
         const lines: string[] = [];
         if (stats.drawdownPercent !== null && this.shown !== 'percent') lines.push(tr.t(TEXT.fallPercent, { pct: money(fmt.percent(stats.drawdownPercent, { decimals: 1, signed: false })) }));
@@ -624,7 +642,7 @@ export class SimStatsView {
                 'vela-sim-size',
                 this.element('span', '', label),
                 this.div('vela-sim-size-track', fill),
-                this.element('span', 'vela-sim-size-figure', value === null ? '—' : result(this.valueText(value), estimated)),
+                this.element('span', 'vela-sim-size-figure', value === null ? '—' : result(valueText(this.ctx, this.shown, value), estimated)),
             );
             el.dataset.kind = kind;
             return el;
@@ -714,7 +732,7 @@ export class SimStatsView {
         f.total.set(String(m.total), 'neutral', null);
         f.fees.set(fmtMoney(ctx, money.fees), 'neutral', null);
         f.liquidations.set(String(money.liquidations), money.liquidations > 0 ? 'loss' : 'neutral', null);
-        f['largest-loss'].set(this.approx(fmtMoney(ctx, money.largestLoss, true), this.estimates(source).loss), money.largestLoss < 0 ? 'loss' : 'neutral', null);
+        f['largest-loss'].set(approx(fmtMoney(ctx, money.largestLoss, true), estimatesOf(source).loss), money.largestLoss < 0 ? 'loss' : 'neutral', null);
         f.leverage.set(money.avgLeverage === null ? '—' : tr.t(SIM_TEXT.times, { leverage: fmt.price(money.avgLeverage, { decimals: Number.isInteger(money.avgLeverage) ? 0 : 1 }) }), 'neutral', null);
         this.paintRatios(m);
     }
@@ -799,6 +817,7 @@ export class SimStatsView {
     }
 
     destroy(): void {
+        this.shareHandle?.close();
         this.teardown();
         this.el.remove();
     }

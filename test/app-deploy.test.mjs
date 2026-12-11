@@ -25,6 +25,15 @@ describe('the static ChartLab build', () => {
         expect(readFileSync(join(out, 'NOTICE'), 'utf8')).toContain('ATTRIBUTION REQUIREMENT');
     });
 
+    it('ships the licence of the fonts the share card embeds', () => {
+        expect(readdirSync(out)).toContain('FONT-LICENSES.txt');
+        const notice = readFileSync(join(out, 'FONT-LICENSES.txt'), 'utf8');
+        expect(notice).toContain('Copyright 2020 The Space Grotesk Project Authors');
+        expect(notice).toContain('Copyright 2020 The JetBrains Mono Project Authors');
+        expect(notice).toContain('SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007');
+        expect(notice).toContain('PERMISSION & CONDITIONS');
+    });
+
     it('ships the ChartLab icons and links them from the page', () => {
         const html = readFileSync(join(out, 'index.html'), 'utf8');
         expect(html).not.toContain('href="data:,"');

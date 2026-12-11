@@ -38,7 +38,7 @@ const ws = new VelaWorkspace('#app', {
 `VelaOptions` except `height` — the grid sizes its cells) + the shared shell surface
 (`providers`, `engines`, `indicators`, `timeframes`, `timezone`, chrome toggles,
 `persist`/`storage`) + the grid's own options (`layout`, `cells`, `sync`,
-`drawingToolbar`, `maxWebglCells`, `alertCap`). A chart option means the same thing
+`drawingToolbar`, `maxWebglCells`, `alertCap`, `shareCard`). A chart option means the same thing
 everywhere: on the widget it configures *the* chart, here it is the *default* of each
 cell — `upColor`, `glow`, `logScale`, `animations`, `defaultLanguage`, even `renderer`
 all apply to every cell. An explicit `nativeBackend` (other than `'auto'`) wins over
@@ -517,11 +517,52 @@ silently reorder them).
 | `drawingToolbar` | `true` | The one shared drawing toolbar (acts on the active cell). |
 | `maxWebglCells` | `8` | Above this many cells, every cell uses canvas2d (uniform look inside the browser's WebGL budget; `glow` unavailable there). |
 | `alertCap` | `50` | Alerts the topbar bell keeps (oldest drop beyond it). |
+| `shareCard` | — | The brand on the trading simulator's [share card](./trading-tools.md#share-a-result): a `ShareBrand` object, or a function that returns one (sync or async). Omit it for a card with no brand. See [Branding the share card](#branding-the-share-card). |
 
 Contributed actions/attachments (`@luxalgo/vela/plugin`) work unchanged — `ctx.chart` resolves
 to the ACTIVE cell's chart; grid-aware plugins additionally get `ctx.cells`,
 `ctx.activeCellId`, `ctx.setActiveCell(id)`, and `ctx.replay` (the
 [grid-wide replay](#bar-replay-across-the-grid)).
+
+### Branding the share card
+
+The trading simulator's **Share** button builds a picture of the user's statistics (see
+[Share a result](./trading-tools.md#share-a-result)). The library carries no brand of its own:
+pass `shareCard` to put yours on the card. Without it, the card is neutral. It shows the
+figures and the user's name, and no logo, name, address, QR code, or fonts of yours.
+
+```ts
+const ws = new VelaWorkspace('#app', {
+    // …
+    shareCard: async () => ({
+        name: 'Acme Charts',
+        logo: acmeLogoSvg, // complete <svg>…</svg> strings
+        watermark: acmeSymbolSvg,
+        url: 'charts.acme.example',
+        qr: { size: 29, path: 'M0 0h7v1h-7z…' },
+        fonts: {
+            sans: { family: 'Inter', woff2: interBase64, weight: '100 900' },
+            mono: { family: 'JetBrains Mono', woff2: monoBase64, weight: '100 800' },
+        },
+    }),
+});
+```
+
+| `ShareBrand` field | Required | What it does |
+| --- | --- | --- |
+| `name` | yes | Printed beside the mark in the header (cut at 24 characters), when there is no `logo`. A brand without a name is ignored. |
+| `logo` | no | A horizontal logo, symbol and wordmark, at the top left of the header: a complete `<svg>…</svg>` string. The card draws it up to 54 pixels tall and 320 wide, and it replaces `mark`, `name`, and `endorsement`. Crop its `viewBox` to the artwork: the card lines the artwork's left edge up with the rest of its content, and its own margin is the clear space. |
+| `mark` | no | The icon at the start of the header, when there is no `logo`: a complete `<svg>…</svg>` string. |
+| `endorsement` | no | A line under the name, when there is no `logo`. |
+| `watermark` | no | A large symbol faded into the card's top right corner, which crops it: a complete `<svg>…</svg>` string. The card is dark and draws the symbol in its own colors at low opacity, so a white, roughly square symbol works best. |
+| `url` | no | The address printed in the footer. |
+| `qr` | no | A QR code for `url`: `size` is its modules per side, and `path` is its dark modules as an SVG path in module units, made of `M`, `h`, `v`, and `z` commands. Vela does not generate QR codes, so compute it ahead of time. |
+| `fonts` | no | `sans` and `mono`, each `{ family, woff2, weight? }`: a `woff2` file as base64, embedded in the card so a PNG or JPG does not depend on the viewer's fonts. `weight` is a weight or a range for a variable font (`'300 700'`). |
+
+A function is called when the dialog first opens, so fonts and logos need not load at start-up.
+A function that throws, or returns a brand without a `name`, gives the neutral card. Markup in
+`logo`, `mark`, or `watermark` that contains scripts, event handlers, or references to other files
+is left off the card (a logo left off gives way to the `mark` and the `name`).
 
 ## The indicator manifest
 

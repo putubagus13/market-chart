@@ -12,6 +12,7 @@ import { BinanceProvider } from "../src/data/providers/binance";
 import { DemoEngine } from "./demo-engine";
 import { playgroundStorage } from "./persistence";
 import { addSampleMarks } from "./marks";
+import { loadShareBrand } from "../app/share-brand";
 
 const ws = new VelaWorkspace("#workspace", {
   layout: "4",
@@ -30,6 +31,7 @@ const ws = new VelaWorkspace("#workspace", {
   providers: { binance: () => new BinanceProvider() },
   engines: { demo: () => new DemoEngine() }, // ONE instance per cell (a worker engine would get a thread each)
   defaultLanguage: "demo", // scripts added without a `language` run on the engine above
+  shareCard: loadShareBrand, // the brand on the trade simulator's share card: ChartLab's, as the app gives it (without it the card is plain)
   // No script manifest: the indicators dialog lists the built-in catalog only.
   live: true,
   theme: "dark",

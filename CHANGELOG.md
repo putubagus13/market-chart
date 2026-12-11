@@ -6,6 +6,13 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Share a backtest result as an image.** The trade simulator's Stats tab has a **Share** button
+  that turns your results into a card: the net result, win rate, balance, drawdown, streaks, and
+  the balance line, in the unit and the filters you have on screen. Type a name or a handle, watch
+  the preview change as you type, and download the card as a PNG, a JPG, or an SVG. The card is
+  1080 × 1350, the 4:5 portrait that Instagram and X show in full, and it takes one of three looks
+  by your average result per trade: profit, breakeven, or a lesson. An app that embeds the
+  workspace puts its own name, logo, address, and fonts on the card with the new `shareCard` option.
 - **Binance perpetuals where Binance is blocked.** `BinanceProvider` takes a `futuresRelayUrl`,
   the address of a relay you host. When Binance's futures host cannot be reached, perpetuals load
   through the relay instead and their live candles update every few seconds.
