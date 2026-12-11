@@ -20,7 +20,8 @@ export interface TicketLevels {
 export type TicketWarning =
     | { kind: 'levels' }
     | { kind: 'amount' }
-    | { kind: 'no-balance' }
+    /** `fix` names the account setting that can bring the balance back. */
+    | { kind: 'no-balance'; fix: 'startBalance' | 'estimateRisk' }
     | { kind: 'margin'; fixLeverage?: number; fixAmount?: number }
     | { kind: 'liquidation'; fixLeverage: number };
 
@@ -77,7 +78,7 @@ export function quoteTicket(levels: TicketLevels, prefs: TicketPrefs, account: A
 
     const warnings: TicketWarning[] = [];
     if (!sound) warnings.push({ kind: 'levels' });
-    if (noBalance) warnings.push({ kind: 'no-balance' });
+    if (noBalance) warnings.push({ kind: 'no-balance', fix: balanceFix(state) });
     else {
         // A percent or a risk needs a stop away from the entry; levels on the wrong side already say so.
         if (!notional && (sound || mode === 'margin')) warnings.push({ kind: 'amount' });
@@ -111,6 +112,14 @@ export function amountIn(mode: SizeMode, notional: number, i: { entry: number; s
     const amount = mode === 'margin' ? notional / i.leverage : mode === 'riskUsd' ? risk : i.balance > 0 ? (risk / i.balance) * 100 : 0;
     const cents = Math.round(amount * 100) / 100;
     return cents > 0 ? cents : null;
+}
+
+/**
+ * What can bring a used-up balance back. Where there would be money left without the trades that have no size, it is
+ * the risk assumed for them: no start balance helps there, since that risk grows with it by default.
+ */
+function balanceFix(state: AccountState): 'startBalance' | 'estimateRisk' {
+    return state.estimatedNet < 0 && state.balance > state.estimatedNet ? 'estimateRisk' : 'startBalance';
 }
 
 /** The order needs more margin than there is: a leverage that fits, or in margin mode the margin that does. */

@@ -10,7 +10,7 @@ import { setupSession, flush, nextBar, LAST_CLOSE } from './support/sim-harness'
 function mount() {
     const t = setupSession();
     const asked: string[] = [];
-    const view = new OrderView(t.ctx, t.session, { onAccount: () => asked.push('account') });
+    const view = new OrderView(t.ctx, t.session, { onAccount: (field) => asked.push(field) });
     t.host.append(view.el);
     t.session.subscribe(() => view.render());
     view.render();
@@ -135,15 +135,37 @@ describe('the order ticket', () => {
         expect(t.toasts[t.toasts.length - 1]![1]).toBe('error');
     });
 
-    it('says why when old trades used up the balance, and leads to the account', async () => {
+    /** A trade that was stopped out; saved before sizes existed unless `size` is given. */
+    const lost = (id: string, size: object = {}) => ({ id, symbol: 'BTCUSDT', timeframe: '60', side: 'long' as const, entry: 100, sl: 98, tp: 104, openTime: 1, pip: 0.01, mfe: 0, mae: 2, closeTime: 2, exit: 98, outcome: 'sl' as const, ...size });
+
+    it('blames the assumed risk when older trades used up the balance, since no start balance would bring it back', async () => {
         const t = mount();
-        t.session.methods.setAccount(null, { startBalance: 100, estimateRisk: 200 });
-        const old = { id: 'o1', symbol: 'BTCUSDT', timeframe: '60', side: 'long' as const, entry: 100, sl: 98, tp: 104, openTime: 1, pip: 0.01, mfe: 0, mae: 2, closeTime: 2, exit: 98, outcome: 'sl' as const };
-        t.engine.importRecords({ trades: [old], orders: [] });
+        // 100 losses of 1R without a size, each at the default 1% of the start balance: nothing is left, however large it is.
+        t.engine.importRecords({ trades: Array.from({ length: 100 }, (_, i) => lost(`o${i}`)), orders: [] });
+        t.session.methods.setAccount(null, { startBalance: 1_000_000 });
         await t.session.openDraft('long');
         expect(t.place().disabled).toBe(true);
+        expect(t.el('[data-warning="no-balance"]').textContent).toContain('Lower the risk assumed for older trades');
         t.click('[data-warning="no-balance"] button[data-fix]');
-        expect(t.asked).toEqual(['account']);
+        expect(t.asked).toEqual(['estimateRisk']);
+        // An order placed some other way is refused with the same reason.
+        expect(t.session.placeDraft({ tags: '', note: '' })).toBe(false);
+        expect(t.el('.vela-sim-warn').textContent).toContain('Lower the risk assumed for older trades');
+        // Doing what it says lets the order through.
+        t.session.methods.setAccount(null, { estimateRisk: 10 });
+        expect(t.host.querySelector('[data-warning="no-balance"]')).toBeNull();
+        expect(t.place().disabled).toBe(false);
+    });
+
+    it('asks for a higher start balance when trades with a size used it up', async () => {
+        const t = mount();
+        t.session.methods.setAccount(null, { startBalance: 100 });
+        t.engine.importRecords({ trades: [lost('o1', { notional: 10_000, leverage: 100, feeRate: 0.05 })], orders: [] });
+        await t.session.openDraft('long');
+        expect(t.place().disabled).toBe(true);
+        expect(t.el('[data-warning="no-balance"]').textContent).toContain('Raise its start balance');
+        t.click('[data-warning="no-balance"] button[data-fix]');
+        expect(t.asked).toEqual(['startBalance']);
     });
 
     it('keeps a typed stop while the replay steps', async () => {

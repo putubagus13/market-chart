@@ -2905,6 +2905,7 @@ export interface VelaCoreMessageCatalog {
     'widget.sim.warn.liquidation': string;
     'widget.sim.warn.margin': string;
     'widget.sim.warn.noBalance': string;
+    'widget.sim.warn.noBalanceEstimated': string;
     'widget.sim.wrongSide': string;
     'widget.statusline.change': string;
     'widget.statusline.closeShort': string;

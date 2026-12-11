@@ -2818,6 +2818,7 @@
     "widget.sim.warn.liquidation": "Stop melewati harga likuidasi: posisi akan terlikuidasi lebih dulu.",
     "widget.sim.warn.margin": "Saldo tersedia tidak cukup untuk ukuran ini.",
     "widget.sim.warn.noBalance": "Saldo akun ini sudah habis. Naikkan saldo awalnya di pengaturan akun.",
+    "widget.sim.warn.noBalanceEstimated": "Trade lama yang tersimpan tanpa ukuran menghabiskan saldo ini. Turunkan risiko yang diasumsikan untuk trade lama di pengaturan akun.",
     "widget.sim.wrongSide": "Stop dan target harus berada di sisi yang berlawanan dari entry.",
     "widget.statusline.change": "{change} ({percent})",
     "widget.statusline.closeShort": "C",

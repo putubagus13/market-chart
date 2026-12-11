@@ -14,12 +14,12 @@ import { MAX_LEVERAGE } from './money';
 import { parsePositiveNumber } from './parse-number';
 import { fmtNum, fmtPrice, methodOptions, signed } from './sim-dom';
 import type { SimSession } from './sim-session';
-import { TEXT, fmtMoney } from './sim-text';
+import { TEXT, fmtMoney, warningText } from './sim-text';
 import type { TicketQuote, TicketWarning } from './ticket';
 
 export interface OrderViewOptions {
     /** The user asked for the active account's settings. */
-    onAccount?: () => void;
+    onAccount?: (field: 'startBalance' | 'estimateRisk') => void;
 }
 
 const QUICK_LEVERAGES = [1, 5, 10, 25, 50, 100, MAX_LEVERAGE];
@@ -27,14 +27,6 @@ const NONE = '—';
 
 type Row = 'notional' | 'margin' | 'liq' | 'target' | 'stop' | 'fees';
 const ROW_TEXT: Record<Row, MessageLike> = { notional: TEXT.positionValue, margin: TEXT.margin, liq: TEXT.liqPrice, target: TEXT.atTarget, stop: TEXT.atStop, fees: TEXT.fees };
-
-const WARNING_TEXT: Record<TicketWarning['kind'], MessageLike> = {
-    levels: TEXT.wrongSide,
-    amount: TEXT.warnAmount,
-    'no-balance': TEXT.warnNoBalance,
-    margin: TEXT.warnMargin,
-    liquidation: TEXT.warnLiquidation,
-};
 
 type Input = ReturnType<typeof createInput>;
 
@@ -500,7 +492,7 @@ export class OrderView {
                 const box = doc.createElement('div');
                 box.className = 'vela-sim-warning';
                 box.dataset.warning = warning.kind;
-                box.append(Object.assign(doc.createElement('span'), { textContent: tr.t(WARNING_TEXT[warning.kind]) }));
+                box.append(Object.assign(doc.createElement('span'), { textContent: tr.t(warningText(warning)) }));
                 const fix = this.fixOf(warning);
                 if (fix) {
                     const button = createButton({ text: fix.text, size: 'xs', variant: 'outline', onClick: fix.run });
@@ -514,7 +506,7 @@ export class OrderView {
 
     private fixOf(warning: TicketWarning): { text: string; run: () => void } | null {
         const tr = this.ctx.i18n;
-        if (warning.kind === 'no-balance') return { text: tr.t(TEXT.accountSettings), run: () => this.opts.onAccount?.() };
+        if (warning.kind === 'no-balance') return { text: tr.t(TEXT.accountSettings), run: () => this.opts.onAccount?.(warning.fix) };
         if (warning.kind !== 'margin' && warning.kind !== 'liquidation') return null;
         const leverage = warning.fixLeverage;
         if (leverage !== undefined) return { text: tr.t(TEXT.useLeverage, { leverage: String(leverage) }), run: () => this.session.setPrefs({ leverage }) };

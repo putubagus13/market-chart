@@ -3,6 +3,7 @@ import { msg } from '../../core/i18n/message';
 import type { MessageLike } from '../../core/i18n/types';
 import type { WidgetContext } from '../contributions';
 import type { PendingKind, TradeSide } from './sim-engine';
+import type { TicketWarning } from './ticket';
 
 export const TEXT = {
     title: msg('widget.sim.title', 'Trading simulator'),
@@ -110,6 +111,10 @@ export const TEXT = {
     closeAgain: msg('widget.sim.line.closeAgain', 'Click again to close'),
     warnMargin: msg('widget.sim.warn.margin', 'Not enough available balance for this size.'),
     warnNoBalance: msg('widget.sim.warn.noBalance', 'This account has no balance left. Raise its start balance in the account settings.'),
+    warnNoBalanceEstimated: msg(
+        'widget.sim.warn.noBalanceEstimated',
+        'Older trades saved without a size used up this balance. Lower the risk assumed for older trades in the account settings.',
+    ),
     warnAmount: msg('widget.sim.warn.amount', 'Enter an amount above 0.'),
     warnLiquidation: msg('widget.sim.warn.liquidation', 'The stop is beyond the liquidation price: the position would be liquidated first.'),
     buyLong: msg('widget.sim.ticket.buy', 'Buy / Long'),
@@ -143,6 +148,19 @@ export const TEXT = {
     amountInvalid: msg('widget.sim.ticket.amountInvalid', 'An amount must be a positive number.'),
     leverageInvalid: msg('widget.sim.ticket.leverageInvalid', 'Leverage must be between 1 and 150.'),
 };
+
+const WARNINGS: Record<TicketWarning['kind'], MessageLike> = {
+    levels: TEXT.wrongSide,
+    amount: TEXT.warnAmount,
+    'no-balance': TEXT.warnNoBalance,
+    margin: TEXT.warnMargin,
+    liquidation: TEXT.warnLiquidation,
+};
+
+/** What a warning of the order ticket says. */
+export function warningText(warning: TicketWarning): MessageLike {
+    return warning.kind === 'no-balance' && warning.fix === 'estimateRisk' ? TEXT.warnNoBalanceEstimated : WARNINGS[warning.kind];
+}
 
 /** `$1,234.50` and `−$100.00`; with `sign`, a gain is written with its plus. */
 export function fmtMoney(ctx: Pick<WidgetContext, 'i18n'>, value: number, sign = false): string {

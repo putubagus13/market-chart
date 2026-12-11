@@ -115,9 +115,9 @@ export class TradingSimView {
             },
         });
         this.orderView = new OrderView(ctx, this.session, {
-            onAccount: () => {
+            onAccount: (field) => {
                 this.tabs.setValue('methods');
-                this.methodCards.openAccount(this.methods.activeId);
+                this.methodCards.openAccount(this.methods.activeId, field);
             },
         });
         this.pendingView = new PositionsView(ctx, this.session, 'pending');

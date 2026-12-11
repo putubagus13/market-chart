@@ -74,6 +74,8 @@ export interface AccountState {
     available: number;
     /** Whether the balance counts any trade without a size. */
     estimated: boolean;
+    /** What the trades without a size add up to in the balance. */
+    estimatedNet: number;
 }
 
 /** The account's figures. `items` are its own trades and orders; `priceOf` is the last price seen of a market. */
@@ -97,5 +99,7 @@ export function accountState(
         const money = moneyFields(order);
         if (money) usedMargin += marginOf(money.notional, money.leverage);
     }
-    return { balance, equity: balance + result, usedMargin, available: balance - usedMargin, estimated: curve.some((p) => p.estimated) };
+    const guessed = curve.filter((p) => p.estimated);
+    const estimatedNet = guessed.reduce((sum, p) => sum + p.net, 0);
+    return { balance, equity: balance + result, usedMargin, available: balance - usedMargin, estimated: guessed.length > 0, estimatedNet };
 }

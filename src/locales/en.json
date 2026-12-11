@@ -2901,6 +2901,7 @@
     "widget.sim.warn.liquidation": "The stop is beyond the liquidation price: the position would be liquidated first.",
     "widget.sim.warn.margin": "Not enough available balance for this size.",
     "widget.sim.warn.noBalance": "This account has no balance left. Raise its start balance in the account settings.",
+    "widget.sim.warn.noBalanceEstimated": "Older trades saved without a size used up this balance. Lower the risk assumed for older trades in the account settings.",
     "widget.sim.wrongSide": "The stop and the target must sit on opposite sides of the entry.",
     "widget.statusline.change": "{change} ({percent})",
     "widget.statusline.closeShort": "C",

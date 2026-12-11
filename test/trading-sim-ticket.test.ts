@@ -3,7 +3,7 @@ import { resolveAccount } from '../src/widget/trading-sim/account';
 import { amountIn, cleanPrefs, defaultPrefs, quoteTicket } from '../src/widget/trading-sim/ticket';
 
 const account = resolveAccount({});
-const free = { balance: 10000, equity: 10000, usedMargin: 0, available: 10000, estimated: false };
+const free = { balance: 10000, equity: 10000, usedMargin: 0, available: 10000, estimated: false, estimatedNet: 0 };
 const levels = { side: 'long' as const, entry: 100, sl: 98, tp: 104 };
 const prefs = { mode: 'riskUsd' as const, amount: 100, leverage: 10 };
 
@@ -51,9 +51,18 @@ describe('the order quote', () => {
     });
 
     it('refuses a used-up balance', () => {
-        expect(quoteTicket(levels, prefs, account, { ...free, balance: -50, available: -50 })).toMatchObject({ warnings: [{ kind: 'no-balance' }], canPlace: false });
+        expect(quoteTicket(levels, prefs, account, { ...free, balance: -50, available: -50 })).toMatchObject({ warnings: [{ kind: 'no-balance', fix: 'startBalance' }], canPlace: false });
         // A percent of nothing sizes nothing: still one reason, the balance.
-        expect(quoteTicket(levels, { ...prefs, mode: 'riskPct', amount: 1 }, account, { ...free, balance: 0, available: 0 }).warnings).toEqual([{ kind: 'no-balance' }]);
+        expect(quoteTicket(levels, { ...prefs, mode: 'riskPct', amount: 1 }, account, { ...free, balance: 0, available: 0 }).warnings).toEqual([{ kind: 'no-balance', fix: 'startBalance' }]);
+    });
+
+    it('points a used-up balance at the setting that can bring it back', () => {
+        const spent = (balance: number, estimatedNet: number) => quoteTicket(levels, prefs, account, { ...free, balance, available: balance, estimatedNet }).warnings;
+        // Without the estimated trades there would be money left: the assumed risk is what to lower.
+        expect(spent(-50, -200)).toEqual([{ kind: 'no-balance', fix: 'estimateRisk' }]);
+        // Trades with a size used up the balance by themselves.
+        expect(spent(-50, -20)).toEqual([{ kind: 'no-balance', fix: 'startBalance' }]);
+        expect(spent(-50, 20)).toEqual([{ kind: 'no-balance', fix: 'startBalance' }]);
     });
 
     it('refuses levels on the wrong side', () => {

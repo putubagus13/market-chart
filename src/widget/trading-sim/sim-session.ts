@@ -12,7 +12,7 @@ import type { MethodBook } from './methods';
 import { METHOD_TEXT } from './method-cards';
 import { resultR, type SimTrade, type SimulationEngine, type StopMove, type TradeSide } from './sim-engine';
 import { accountState as accountFigures, resolveAccount, type Account, type AccountState } from './account';
-import { amountIn, cleanPrefs, defaultPrefs, quoteTicket, type TicketPrefs, type TicketQuote, type TicketWarning } from './ticket';
+import { amountIn, cleanPrefs, defaultPrefs, quoteTicket, type TicketPrefs, type TicketQuote } from './ticket';
 import type { SizeMode } from './money';
 import { parseLineId, simOrderLines, type SimDraft, type SimLinesText } from './sim-lines';
 import { signedR } from './sim-stats-model';
@@ -24,7 +24,7 @@ import { cleanNote, parseTags } from './trade-labels';
 import { buildBackup, buildDataset, parseBackup } from './trade-archive';
 import { extrasOf } from './sim-storage';
 import { downloadText } from './download';
-import { TEXT, fmtMoney } from './sim-text';
+import { TEXT, fmtMoney, warningText } from './sim-text';
 
 /** Test seams: how a screenshot is taken and how the session waits for the chart to repaint. */
 export interface SessionOptions {
@@ -76,14 +76,6 @@ async function barsUpTo(chart: Vela, symbol: string, timeframe: string, to: numb
 
 /** `level` the same distance on the other side of `entry`; a price never reaches zero. */
 const mirrored = (entry: number, level: number): number => (2 * entry > level ? 2 * entry - level : entry / 2);
-
-/** What stops an order from being placed, said in a sentence. */
-const REFUSALS: Record<Exclude<TicketWarning['kind'], 'liquidation'>, MessageLike> = {
-    levels: TEXT.wrongSide,
-    amount: TEXT.warnAmount,
-    'no-balance': TEXT.warnNoBalance,
-    margin: TEXT.warnMargin,
-};
 
 const stamp = (): string => new Date().toISOString().slice(0, 10);
 
@@ -665,8 +657,7 @@ export class SimSession {
         }
         const quote = this.quote()!;
         if (!quote.canPlace) {
-            const kind = quote.warnings.find((w) => w.kind !== 'liquidation')!.kind as keyof typeof REFUSALS;
-            this.problem = REFUSALS[kind];
+            this.problem = warningText(quote.warnings.find((w) => w.kind !== 'liquidation')!);
             this.changed();
             return false;
         }

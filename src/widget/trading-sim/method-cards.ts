@@ -190,15 +190,15 @@ export class MethodCards {
         this.list.replaceChildren(...this.book.methods.map((m) => this.card(m)), this.card(null));
     }
 
-    /** Show a method's account settings (`null` = "No method"), with its start balance ready to change. */
-    openAccount(methodId: string | null): void {
+    /** Show a method's account settings (`null` = "No method"), with the named field ready to change. */
+    openAccount(methodId: string | null, setting: keyof AccountSettings): void {
         const key = methodId ?? NO_METHOD;
         this.openAccounts.add(key);
         this.render(this.trades);
         const card = [...this.list.children].find((c) => (c as HTMLElement).dataset.method === key);
         if (!card) return;
         card.querySelector('details')!.open = true;
-        const field = card.querySelector<HTMLInputElement>('[data-account="startBalance"]')!;
+        const field = card.querySelector<HTMLInputElement>(`[data-account="${setting}"]`)!;
         // The tab may only now be coming into view, and a hidden field takes no focus: the tabs show their page in
         // microtasks, so wait for the next task.
         setTimeout(() => {

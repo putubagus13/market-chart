@@ -94,6 +94,11 @@ All notable changes to Vela, newest first.
   labelled 0 to 5, and the Elliott Correction Wave tool places four points labelled 0, A,
   B, C, so each count begins where the move starts. Counts saved before this change open
   with a 0 point added in front of their first wave, so they still read correctly.
+- **A full-height panel changes the layout when it opens.** A workspace with a side panel
+  placed `'column'` now lays out as a grid from the first time that panel is opened, not as soon
+  as a plugin registers it. Until then the shell keeps its plain layout, so a closed panel no
+  longer moves anything, and a plugin that relied on the grid before the panel was opened sees
+  it later.
 
 ### Fixed
 

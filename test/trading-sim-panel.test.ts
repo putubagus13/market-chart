@@ -122,7 +122,8 @@ describe('the simulator panel', () => {
         expect(host.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('Methods');
         const account = host.querySelector('.vela-sim-method-card[data-method="none"]')!;
         expect(account.querySelector('details')!.open).toBe(true);
-        expect(document.activeElement).toBe(account.querySelector('[data-account="startBalance"]'));
+        // The old trade is what used the balance up, so its assumed risk is the field to change.
+        expect(document.activeElement).toBe(account.querySelector('[data-account="estimateRisk"]'));
         expect(hiddenAtFocus).toEqual([false]);
         spy.mockRestore();
     });
