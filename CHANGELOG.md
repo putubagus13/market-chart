@@ -36,11 +36,12 @@ All notable changes to Vela, newest first.
   discount zones, and HH/HL/LH/LL swing labels can be turned on in its settings.
 - **Backtest by method.** The trade simulator groups your trades by trading method, such as
   S&R or Breakout. The new **Methods** tab shows a card per method with its trades, win rate,
-  and net result, and where its last replay stood. **Continue** on a card switches the chart back
-  to that method's symbol and timeframe and resumes the bar replay at its last bar. New orders
-  join the active method; trades from before, or from a deleted method, appear under **No
-  method** and can be moved. The Stats tab can show one method at a time, the History tab can
-  be filtered by symbol and by method, and backups carry the methods.
+  net result, and balance, and where its last replay stood. **Continue** on a card switches the
+  chart back to that method's symbol and timeframe and resumes the bar replay at its last bar.
+  Each method has its own demo account, with its own start balance and fee. New orders join the
+  active method; trades from before, or from a deleted method, appear under **No method** and can
+  be moved. The Stats tab can show one method at a time, the History tab can be filtered by
+  symbol and by method, and backups carry the methods.
 - **Bybit data.** A new Bybit provider (`@luxalgo/vela/providers/bybit`) serves spot pairs
   (`BTCUSDT`) and perpetual contracts (`BTCUSDT.P`, the same suffix as Binance). It streams live
   candles, builds timeframes Bybit does not serve from smaller ones, and uses whichever of
@@ -52,25 +53,33 @@ All notable changes to Vela, newest first.
 - **Watchlist.** A side panel lists your symbols with their last price and the day's change.
   Click a row to show that symbol, type a ticker to add one, drag rows to reorder them, and
   remove the ones you no longer follow. The list is saved with the workspace.
-- **Trade simulator.** A side panel for backtesting by hand during a bar replay. Buy or Sell
-  places a long or short position at the replayed price with a stop loss and a take profit
-  you drag on the chart, with the risk:reward shown as you go. Once placed, the replay closes
-  the trade when a bar reaches either level. Closed trades build a history you can prune, and
-  statistics: win rate, wins and losses, net and average result, maximum drawdown in pips and
-  in risk multiples, the longest losing and winning streaks, and the risk:reward that has paid
-  best so far with how often trades reached it. The Stats tab draws this as an equity curve, a
-  bar per trade, and a drawdown curve, with the win/loss split and the target ratios as bars.
-  You can set the pip size per symbol, so pips can count in the unit you trade in.
-  Choose **Limit** to place an order that waits for a price, type the limit price or drag the
-  entry line, and cancel it from the Pending orders list. While a trade runs, tighten its
-  stop by dragging it, typing a price, or moving it to break-even, or let a trailing stop
-  follow the price by a percentage so a profit does not fall back to break-even. Results in
-  R stay measured against the original stop.
-  Each trade now keeps a journal: a screenshot of the chart when you place the order and
-  another when it closes, the candles around it, your tags and a note, and the orders you
-  cancelled or that never filled. Export the history as a backup you can import again, or as
-  a dataset with one line per trade for analysis or machine learning outside Vela. All of it
-  stays in your browser.
+- **Trade simulator.** Backtest by hand during a bar replay, with a demo account in dollars.
+  Buy or Sell plans a long or short position at the replayed price. Drag its stop loss and take
+  profit on the chart or type them in the order ticket, which shows the risk:reward, the position
+  value, the margin, the liquidation price, the fees, and what each level would make or lose.
+  Size the order by margin, by a share of the balance at risk, or by an amount at risk, with
+  leverage up to 150x. Choose **Limit / Stop** to place an order that waits for a price. Once
+  placed, the replay closes the trade when a bar reaches the take profit, the stop loss, or the
+  liquidation price. While a trade runs, tighten its stop by dragging it, typing a price, or
+  moving it to break-even, or let a trailing stop follow the price by a percentage. Results in R
+  stay measured against the original stop.
+  A dock under the chart holds the account, open positions, pending orders, history, and
+  statistics. The statistics answer four plain questions (profit or loss, how often you win,
+  whether wins are bigger than losses, and how far you fell), chart the balance after each trade
+  and each trade's profit or loss, and say what to learn from them, in dollars, R, or percent of
+  the start balance. The technical figures, such as pips, streaks, the target ratios, and the
+  pip size per symbol, are under **Details**. A trade without a size counts at an assumed risk,
+  1% of the start balance unless you set it, and its money is marked ≈.
+  Each trade keeps a journal: a screenshot of the chart when you place the order and another
+  when it closes, the candles around it, your tags and a note, and the orders you cancelled or
+  that never filled. Export the history as a backup you can import again, or as a dataset with
+  one line per trade for analysis or machine learning outside Vela. All of it stays in your
+  browser. The Indonesian language pack covers the whole simulator.
+- **Order lines on the chart.** `chart.orderLines` draws price levels with tags, and shaded zones
+  between prices, the way an order ticket shows an entry, a stop, and a target. A user can drag
+  or close the lines you allow, and your code decides what happens next. Unlike drawings, they
+  are not listed, saved, or undone. The trade simulator uses them, so the Long/Short Position
+  tool stays free for your own analysis.
 
 ### Changed
 
