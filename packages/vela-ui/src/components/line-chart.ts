@@ -27,6 +27,8 @@ export interface LineChartProps {
     baseline?: number;
     /** Label the x axis under the plot and the y axis beside it. */
     axes?: boolean;
+    /** Curve between the points; the curve never goes past the two values it joins. */
+    smooth?: boolean;
     xFormat?: (x: number) => string;
     yFormat?: (y: number) => string;
     /** Extra class names (layout hooks). */
@@ -39,6 +41,41 @@ export interface LineChartHandle {
     /** Show or drop the axis labels; dropped, the plot takes their room. */
     setAxes(on: boolean): void;
     destroy(): void;
+}
+
+const coord = (v: number): string => v.toFixed(1);
+
+/**
+ * A path through `at` as monotone cubic curves (Fritsch–Carlson): between two points the curve
+ * stays between their heights, so it never shows a high or a low the data does not have.
+ */
+function curveThrough(at: readonly (readonly [number, number])[]): string {
+    const slopes = at.slice(1).map(([x, y], i) => (x === at[i]![0] ? 0 : (y - at[i]![1]) / (x - at[i]![0])));
+    // The slope at each point: the mean of its two sides, flat at a peak or a trough.
+    const tangents = at.map((_, i) => {
+        const before = slopes[i - 1] ?? slopes[i]!;
+        const after = slopes[i] ?? before;
+        return before * after <= 0 ? 0 : (before + after) / 2;
+    });
+    // Rein in the slopes that would carry a curve past its end points.
+    slopes.forEach((slope, i) => {
+        if (slope === 0) {
+            tangents[i] = tangents[i + 1] = 0;
+            return;
+        }
+        const steepness = Math.hypot(tangents[i]! / slope, tangents[i + 1]! / slope);
+        if (steepness <= 3) return;
+        tangents[i] = (tangents[i]! * 3) / steepness;
+        tangents[i + 1] = (tangents[i + 1]! * 3) / steepness;
+    });
+    return at
+        .map(([x, y], i) => {
+            if (i === 0) return `M${coord(x)},${coord(y)}`;
+            const [px, py] = at[i - 1]!;
+            const third = (x - px) / 3;
+            return `C${coord(px + third)},${coord(py + tangents[i - 1]! * third)} ${coord(x - third)},${coord(y - tangents[i]! * third)} ${coord(x)},${coord(y)}`;
+        })
+        .join('');
 }
 
 const injectStyles = defineStyles(
@@ -141,7 +178,8 @@ export function createLineChart(props: LineChartProps = {}): LineChartHandle {
         const sx = (x: number): number => (d.maxX === d.minX ? 0 : ((x - d.minX) / (d.maxX - d.minX)) * d.w);
         const sy = (y: number): number => d.h - ((y - d.minY) / (d.maxY - d.minY)) * d.h;
         const base = sy(props.baseline ?? 0);
-        const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join('');
+        const at = points.map((p) => [sx(p.x), sy(p.y)] as const);
+        const line = props.smooth ? curveThrough(at) : at.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${coord(x)},${coord(y)}`).join('');
         const area = `${line}L${sx(d.maxX).toFixed(1)},${base.toFixed(1)}L0,${base.toFixed(1)}Z`;
         const gain = points[points.length - 1]!.y >= (props.baseline ?? 0);
         frame.el.dataset.tone = gain ? 'profit' : 'loss';

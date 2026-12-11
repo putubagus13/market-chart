@@ -3,6 +3,14 @@
 All notable changes to `@luxalgo/vela-ui`, newest first. Vela's own changes, including how it
 uses the kit, are in [Vela's changelog](../../CHANGELOG.md).
 
+## [Unreleased]
+
+### Added
+
+- **A line chart can curve between its points.** `createLineChart({ smooth: true })` draws one
+  smooth line through the data. The curve stays between each pair of neighbouring values, so it
+  never shows a high or a low your data does not have.
+
 ## [0.4.4]
 
 ### Fixed

@@ -94,6 +94,29 @@ describe('line-chart', () => {
         chart.setAxes(false);
         expect(all(chart.el, 'line-chart-label')).toHaveLength(0);
     });
+
+    it('curves through every point when smooth, never past the values on either side', () => {
+        const points = [{ x: 0, y: 0 }, { x: 1, y: 10 }, { x: 2, y: 2 }, { x: 3, y: 2 }, { x: 4, y: 30 }, { x: 5, y: 31 }];
+        const draw = (smooth: boolean): { line: string; area: string } => {
+            const chart = sized(createLineChart({ smooth }));
+            chart.setData(points);
+            const d = (part: string): string => (all(chart.el, `line-chart-${part}`)[0] as SVGElement).getAttribute('d')!;
+            return { line: d('line'), area: d('area') };
+        };
+        const straight = draw(false);
+        const curved = draw(true);
+        expect(straight.line).not.toContain('C');
+        const through = straight.line.slice(1).split('L').map((p) => p.split(',').map(Number) as [number, number]);
+        const segments = curved.line.split('C').slice(1).map((s) => s.split(' ').map((p) => p.split(',').map(Number) as [number, number]));
+        expect(segments).toHaveLength(points.length - 1);
+        segments.forEach(([first, second, end], i) => {
+            expect(end).toEqual(through[i + 1]);
+            const low = Math.min(through[i]![1], through[i + 1]![1]) - 0.11;
+            const high = Math.max(through[i]![1], through[i + 1]![1]) + 0.11;
+            for (const [, y] of [first!, second!]) expect(y >= low && y <= high).toBe(true);
+        });
+        expect(curved.area.startsWith(curved.line)).toBe(true);
+    });
 });
 
 describe('scatter-chart', () => {

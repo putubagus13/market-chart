@@ -77,9 +77,10 @@ All notable changes to Vela, newest first.
   browser. The Indonesian language pack covers the whole simulator.
 - **Order lines on the chart.** `chart.orderLines` draws price levels with tags, and shaded zones
   between prices, the way an order ticket shows an entry, a stop, and a target. A user can drag
-  or close the lines you allow, and your code decides what happens next. Unlike drawings, they
-  are not listed, saved, or undone. The trade simulator uses them, so the Long/Short Position
-  tool stays free for your own analysis.
+  or close the lines you allow, and your code decides what happens next. A line that can be
+  dragged shows a grip on its tag. Unlike drawings, they are not listed, saved, or
+  undone. The trade simulator uses them, so the Long/Short Position tool stays free for your own
+  analysis.
 
 ### Changed
 

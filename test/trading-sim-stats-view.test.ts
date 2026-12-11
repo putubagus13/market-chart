@@ -187,6 +187,7 @@ describe('the Stats tab', () => {
             s.view.render([won(0), won(1), won(2)], 'BTC');
             const labels = [...s.section('balance').querySelectorAll('[data-slot="line-chart-label"]')].map((l) => l.textContent ?? '');
             expect(labels.filter((l) => /^\d+$/.test(l))).toEqual(['0', '3']);
+            expect(s.section('balance').querySelector('[data-slot="line-chart-line"]')!.getAttribute('d')).toContain('C');
         } finally {
             delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
             delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;

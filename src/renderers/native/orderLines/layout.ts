@@ -8,6 +8,10 @@ export const LINE_HIT = 5;
 /** The same for a finger. */
 export const TOUCH_HIT = 14;
 export const CLOSE_SIZE = 16;
+/** The mark at the start of a draggable line's tag, and the space after it. */
+const GRIP_WIDTH = 6;
+const GRIP_HEIGHT = 12;
+export const GRIP_GAP = 5;
 /** Space between a tag and the plot's right edge, and inside a tag around its texts. */
 const TAG_MARGIN = 6;
 const TAG_PAD = 6;
@@ -26,6 +30,8 @@ export interface LaidLine {
     /** The pane edge the tag waits at while its price is out of view. */
     pinned: 'top' | 'bottom' | null;
     tag: Rect;
+    /** Where the tag shows that its line can be dragged. */
+    grip: Rect | null;
     close: Rect | null;
 }
 
@@ -49,9 +55,10 @@ export function layoutLines(lines: readonly OrderLine[], input: LayoutInput): La
         const y = input.priceToY(line.price);
         const pinned = y < top ? ('top' as const) : y > bottom ? ('bottom' as const) : null;
         const texts = input.measure(line.label) + (line.value ? TAG_PAD + input.measure(line.value) : 0);
-        const w = Math.ceil(texts) + TAG_PAD * 2 + (line.closable ? CLOSE_SIZE + 2 : 0);
+        const gripped = !!line.draggable && !pinned; // out of view it cannot be dragged
+        const w = Math.ceil(texts) + TAG_PAD * 2 + (gripped ? GRIP_WIDTH + GRIP_GAP : 0) + (line.closable ? CLOSE_SIZE + 2 : 0);
         const tag = { x: Math.max(0, input.width - TAG_MARGIN - w), y: Math.min(Math.max(y - TAG_HEIGHT / 2, top), bottom - TAG_HEIGHT), w, h: TAG_HEIGHT };
-        return { line, y, pinned, tag, close: null as Rect | null };
+        return { line, y, pinned, tag, grip: gripped ? { x: 0, y: 0, w: GRIP_WIDTH, h: GRIP_HEIGHT } : null, close: null as Rect | null };
     });
     const byHeight = [...placed].sort((a, b) => a.tag.y - b.tag.y);
     for (let i = 1; i < byHeight.length; i += 1) byHeight[i]!.tag.y = Math.max(byHeight[i]!.tag.y, byHeight[i - 1]!.tag.y + TAG_HEIGHT);
@@ -60,6 +67,7 @@ export function layoutLines(lines: readonly OrderLine[], input: LayoutInput): La
         byHeight[i]!.tag.y = Math.min(byHeight[i]!.tag.y, limit);
     }
     for (const l of placed) {
+        if (l.grip) Object.assign(l.grip, { x: l.tag.x + TAG_PAD, y: l.tag.y + (TAG_HEIGHT - GRIP_HEIGHT) / 2 });
         if (l.line.closable) l.close = { x: l.tag.x + l.tag.w - CLOSE_SIZE - 1, y: l.tag.y + (TAG_HEIGHT - CLOSE_SIZE) / 2, w: CLOSE_SIZE, h: CLOSE_SIZE };
     }
     return placed;

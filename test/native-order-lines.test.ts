@@ -48,6 +48,18 @@ describe('order line layout', () => {
         expect(plain!.close).toBeNull();
     });
 
+    it('gives a grip to the tag of a line that can be dragged, and to no other', () => {
+        const [fixed, free] = layoutLines([line('sl', 98), line('sl', 102, { draggable: true })], input);
+        expect(fixed!.grip).toBeNull();
+        expect(free!.tag.w).toBeGreaterThan(fixed!.tag.w);
+        const { grip, tag } = free!;
+        expect(grip!.x > tag.x && grip!.x + grip!.w < tag.x + tag.w).toBe(true);
+        expect(grip!.y >= tag.y && grip!.y + grip!.h <= tag.y + tag.h).toBe(true);
+        expect(hitLine([free!], grip!.x + 1, grip!.y + 1, false)).toEqual({ id: 'sl', part: 'line' });
+        // Out of view it cannot be dragged, so it offers no grip.
+        expect(layoutLines([line('tp', 120, { draggable: true })], input)[0]!.grip).toBeNull();
+    });
+
     it('pins a line out of view and does not let it be dragged', () => {
         const [l] = layoutLines([line('tp', 120, { draggable: true, closable: true })], input);
         expect(l!.pinned).toBe('top');
@@ -123,6 +135,20 @@ describe('the order lines layer', () => {
         expect(texts()).toEqual(expect.arrayContaining(['Stop', '-$12', '×', '98.00']));
         expect(painted.find((p) => p.text === 'Stop')!.x).toBeLessThan(800);
         expect(painted.find((p) => p.text === '98.00')!.x).toBeGreaterThan(800);
+    });
+
+    it('draws the grip of a draggable line before its label', () => {
+        const { lines, ctx } = layer();
+        const dots: [number, number][] = [];
+        ctx.arc = (x: number, y: number) => void dots.push([x, y]);
+        lines.set({ lines: [line('sl', 98, { label: 'Stop', draggable: true })], zones: [] });
+        lines.render(ctx);
+        const grip = lines.layout()[0]!.grip!;
+        expect(dots).toHaveLength(6); // two columns of three dots, the mark of a drag handle
+        expect(new Set(dots.map(([x]) => x)).size).toBe(2);
+        expect(new Set(dots.map(([, y]) => y)).size).toBe(3);
+        for (const [x, y] of dots) expect(x > grip.x && x < grip.x + grip.w && y > grip.y && y < grip.y + grip.h).toBe(true);
+        expect(painted.find((p) => p.text === 'Stop')!.x).toBeGreaterThan(grip.x + grip.w);
     });
 
     it('shades a zone between its prices from its start time to the right edge', () => {

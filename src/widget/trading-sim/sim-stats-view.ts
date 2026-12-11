@@ -320,6 +320,7 @@ export class SimStatsView {
         // The line fills toward the start balance; the baseline is set with each paint.
         this.curveProps = {
             axes: true,
+            smooth: true,
             baseline: 0,
             format: (p) => this.curveTip(p.x, p.y),
             xFormat: (x) => this.tradeNumber(x),

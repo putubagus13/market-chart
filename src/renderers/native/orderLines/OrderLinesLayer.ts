@@ -7,10 +7,14 @@ import { withAlpha } from '../../../core/color';
 import { WARNING } from '../../../core/palette';
 import { tagTextColor } from '../chrome/contrast';
 import { beginPlotFrame } from '../core/plotDirection';
-import { CLOSE_SIZE, TAG_HEIGHT, hitLine, layoutLines, snapPrice, type LaidLine } from './layout';
+import { CLOSE_SIZE, GRIP_GAP, TAG_HEIGHT, hitLine, layoutLines, snapPrice, type LaidLine, type Rect } from './layout';
 
 const FONT_PX = 11;
 const ZONE_ALPHA = 0.12;
+/** The grip's dots: their radius, and how far the columns and rows sit from its middle. */
+const GRIP_DOT = 1.2;
+const GRIP_COLUMN = 1.75;
+const GRIP_ROW = 4;
 
 export interface OrderLinesDeps {
     /** Null while the price pane cannot be drawn on (collapsed, or no data yet). */
@@ -189,8 +193,9 @@ export class OrderLinesLayer {
         ctx.roundRect(tag.x, tag.y, tag.w, tag.h, 3);
         ctx.fill();
         ctx.fillStyle = text;
-        ctx.fillText(line.label, tag.x + 6, middle);
-        if (line.value) ctx.fillText(line.value, tag.x + 12 + this.measure(line.label), middle);
+        const start = l.grip ? this.renderGrip(ctx, l.grip, text) : tag.x + 6;
+        ctx.fillText(line.label, start, middle);
+        if (line.value) ctx.fillText(line.value, start + 6 + this.measure(line.label), middle);
         if (close) {
             ctx.strokeStyle = withAlpha(text, 0.35);
             ctx.beginPath();
@@ -209,6 +214,22 @@ export class OrderLinesLayer {
         ctx.textAlign = 'center';
         ctx.fillText(price, width + 1 + w / 2, middle);
         ctx.textAlign = 'start';
+    }
+
+    /** Two columns of three dots, the mark of a drag handle. Returns where the tag's text starts. */
+    private renderGrip(ctx: CanvasRenderingContext2D, { x, y, w, h }: Rect, color: string): number {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        for (const dx of [-GRIP_COLUMN, GRIP_COLUMN]) {
+            for (const dy of [-GRIP_ROW, 0, GRIP_ROW]) {
+                const cx = x + w / 2 + dx;
+                const cy = y + h / 2 + dy;
+                ctx.moveTo(cx + GRIP_DOT, cy); // each dot its own shape, with no stroke joining them
+                ctx.arc(cx, cy, GRIP_DOT, 0, Math.PI * 2);
+            }
+        }
+        ctx.fill();
+        return x + w + GRIP_GAP;
     }
 
     private color(tone: OrderLineTone, theme: VelaTheme): string {
